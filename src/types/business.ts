@@ -167,6 +167,11 @@ export interface Egreso {
   monto: number;
   notas: string;
   jornadaId?: string;
+  metodoPago?: MetodoPago;
+  estadoPago?: EstadoPago;
+  montoPagado?: number;
+  saldoPendiente?: number;
+  abonos?: TicketAbono[];
   rowNumber?: number;
 }
 

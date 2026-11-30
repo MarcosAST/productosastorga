@@ -22,19 +22,23 @@ import {
   CheckSquare,
   Square,
   Receipt,
+  Clock,
 } from 'lucide-react';
 import {
   BusinessDataset,
   ConceptoGasto,
   Egreso,
+  EstadoPago,
   Jornada,
   JornadaConciliacionItem,
   JornadaConciliacionMotivo,
   JornadaInventarioItem,
   JornadaVisitaEstado,
   JornadaVisitaItem,
+  MetodoPago,
   MovimientoInventario,
   Ticket,
+  TicketAbono,
 } from '../types/business';
 import {
   formatCurrency,
@@ -46,7 +50,14 @@ import {
 } from '../utils/formatters';
 import { getTicketJornadaSoldDelta } from '../utils/ticketAdjustments';
 import { getJornadaExpenses } from '../utils/incomeConsolidation';
-import { getTicketPaymentSummary } from '../utils/paymentHelpers';
+import {
+  applyAbonoToEgreso,
+  computeEgresosSaldoPendiente,
+  getEgresoCashPaidAmount,
+  getEgresoPaymentSummary,
+  getTicketPaymentSummary,
+  roundMoney,
+} from '../utils/paymentHelpers';
 import {
   buildGoogleMapsUrl,
   buildWhatsAppClientUrl,
@@ -164,13 +175,16 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
   // Attach unassigned tickets panel
   const [showAttachTickets, setShowAttachTickets] = useState(false);
 
-  // Jornada expenses (gastos) quick form + edit modal
+  // Jornada expenses (gastos) quick form + edit/abono modals
   const [showAddGastoForm, setShowAddGastoForm] = useState(false);
   const [gastoFecha, setGastoFecha] = useState(getTodayISO());
   const [gastoCategoria, setGastoCategoria] = useState('Gasolina');
   const [gastoConcepto, setGastoConcepto] = useState('');
   const [gastoMonto, setGastoMonto] = useState('');
   const [gastoNotas, setGastoNotas] = useState('');
+  const [gastoPaymentMode, setGastoPaymentMode] = useState<'Pagado' | 'Parcial' | 'Crédito'>('Pagado');
+  const [gastoMetodoPago, setGastoMetodoPago] = useState<MetodoPago>('Efectivo');
+  const [gastoAbonoInicial, setGastoAbonoInicial] = useState('');
 
   const [editingGasto, setEditingGasto] = useState<Egreso | null>(null);
   const [editGastoFecha, setEditGastoFecha] = useState('');
@@ -178,6 +192,14 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
   const [editGastoConcepto, setEditGastoConcepto] = useState('');
   const [editGastoMonto, setEditGastoMonto] = useState('');
   const [editGastoNotas, setEditGastoNotas] = useState('');
+  const [editGastoEstadoPago, setEditGastoEstadoPago] = useState<EstadoPago>('Pagado');
+  const [editGastoMetodoPago, setEditGastoMetodoPago] = useState<MetodoPago>('Efectivo');
+
+  const [payingGastoId, setPayingGastoId] = useState<string | null>(null);
+  const [gastoAbonoMonto, setGastoAbonoMonto] = useState('');
+  const [gastoAbonoMetodo, setGastoAbonoMetodo] = useState<MetodoPago>('Efectivo');
+  const [gastoAbonoFecha, setGastoAbonoFecha] = useState(getTodayISO());
+  const [gastoAbonoNota, setGastoAbonoNota] = useState('');
 
   const activeProducts = useMemo(
     () => dataset.productos.filter((p) => p.activo),
@@ -311,10 +333,25 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
     [dataset, selectedJornada?.id]
   );
 
+  const selectedGastosPagadosEfectivo = useMemo(
+    () => selectedJornadaEgresos.reduce((s, e) => s + getEgresoCashPaidAmount(e), 0),
+    [selectedJornadaEgresos]
+  );
+
+  const selectedGastosPorPagar = useMemo(
+    () => computeEgresosSaldoPendiente(selectedJornadaEgresos),
+    [selectedJornadaEgresos]
+  );
+
+  const payingGasto = useMemo(
+    () => (payingGastoId ? dataset.egresos.find((e) => e.id === payingGastoId) || null : null),
+    [dataset.egresos, payingGastoId]
+  );
+
   const selectedFondoRuta = selectedJornada?.fondoRuta || 0;
   const selectedTotalNetoJornada = selectedCobranza.vendido - selectedTotalGastos;
   const selectedEfectivoEsperado =
-    selectedFondoRuta + selectedCobranza.cobradoEfectivo - selectedTotalGastos;
+    selectedFondoRuta + selectedCobranza.cobradoEfectivo - selectedGastosPagadosEfectivo;
 
   // Route visit checklist rows for selected jornada
   const selectedVisitRows = useMemo(() => {
@@ -857,6 +894,34 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
     const montoNum = parseFloat(gastoMonto);
     if (!gastoConcepto.trim() || !montoNum || montoNum <= 0) return;
 
+    const parsedAbono =
+      gastoPaymentMode === 'Parcial'
+        ? Math.max(0, Math.min(montoNum, roundMoney(parseFloat(gastoAbonoInicial) || 0)))
+        : gastoPaymentMode === 'Pagado'
+        ? montoNum
+        : 0;
+    const resolvedMetodo: MetodoPago =
+      gastoPaymentMode === 'Crédito'
+        ? 'Crédito'
+        : gastoMetodoPago === 'Crédito'
+        ? 'Efectivo'
+        : gastoMetodoPago;
+    const saldoPendiente = Math.max(0, roundMoney(montoNum - parsedAbono));
+    const estadoPago: EstadoPago =
+      saldoPendiente <= 0.01 ? 'Pagado' : parsedAbono > 0 ? 'Parcial' : 'Pendiente';
+    const initialAbonos: TicketAbono[] =
+      parsedAbono > 0
+        ? [
+            {
+              id: `AB-EG-${Date.now()}`,
+              fecha: gastoFecha,
+              monto: parsedAbono,
+              metodoPago: resolvedMetodo,
+              notas: estadoPago === 'Pagado' ? 'Pago completo' : 'Abono inicial',
+            },
+          ]
+        : [];
+
     onRequestMutation({
       title: 'Agregar gasto a la jornada',
       description: `Este gasto se descontará del total de "${selectedJornada.nombre}" y se guardará en "${egresosTabName}" solo como registro visual (sin volver a restar en Egresos).`,
@@ -866,7 +931,16 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
         { label: 'Fecha', value: formatDateShort(gastoFecha) },
         { label: 'Categoría', value: gastoCategoria },
         { label: 'Concepto', value: gastoConcepto.trim() },
-        { label: 'Monto a restar', value: formatCurrency(montoNum) },
+        { label: 'Monto', value: formatCurrency(montoNum) },
+        {
+          label: 'Estado de pago',
+          value:
+            estadoPago === 'Pagado'
+              ? `Pagado (${resolvedMetodo})`
+              : estadoPago === 'Parcial'
+              ? `Abono ${formatCurrency(parsedAbono)} (${resolvedMetodo}) · Por pagar ${formatCurrency(saldoPendiente)}`
+              : `Pendiente por pagar (${formatCurrency(saldoPendiente)})`,
+        },
       ],
       confirmLabel: 'Guardar gasto en jornada',
       onConfirm: async () => {
@@ -877,22 +951,88 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
           monto: montoNum,
           notas: gastoNotas.trim(),
           jornadaId: selectedJornada.id,
+          metodoPago: resolvedMetodo,
+          estadoPago,
+          montoPagado: parsedAbono,
+          saldoPendiente: saldoPendiente <= 0.01 ? 0 : saldoPendiente,
+          abonos: initialAbonos,
         });
         setGastoConcepto('');
         setGastoMonto('');
         setGastoNotas('');
+        setGastoPaymentMode('Pagado');
+        setGastoMetodoPago('Efectivo');
+        setGastoAbonoInicial('');
         setShowAddGastoForm(false);
       },
     });
   };
 
+  const openPayingGastoModal = (eg: Egreso) => {
+    const pay = getEgresoPaymentSummary(eg);
+    setPayingGastoId(eg.id);
+    setGastoAbonoMonto(pay.saldoPendiente > 0 ? String(pay.saldoPendiente) : '');
+    setGastoAbonoMetodo(pay.metodoPago === 'Crédito' ? 'Efectivo' : pay.metodoPago);
+    setGastoAbonoFecha(getTodayISO());
+    setGastoAbonoNota('');
+  };
+
+  const handleSaveAbonoGastoJornada = (e: React.FormEvent, payFull = false) => {
+    e.preventDefault();
+    if (!payingGasto || !onUpdateEgreso) return;
+    const pay = getEgresoPaymentSummary(payingGasto);
+    if (pay.saldoPendiente <= 0.01) return;
+
+    const rawMonto = payFull ? pay.saldoPendiente : parseFloat(gastoAbonoMonto) || 0;
+    const montoAbono = Math.min(pay.saldoPendiente, Math.max(0, roundMoney(rawMonto)));
+    if (montoAbono <= 0) return;
+
+    const cleanMetodo: MetodoPago =
+      gastoAbonoMetodo === 'Crédito' ? 'Efectivo' : gastoAbonoMetodo;
+    const nextSaldo = Math.max(0, roundMoney(pay.saldoPendiente - montoAbono));
+    const newAbono: TicketAbono = {
+      id: `AB-EG-${Date.now()}`,
+      fecha: gastoAbonoFecha || getTodayISO(),
+      monto: montoAbono,
+      metodoPago: cleanMetodo,
+      notas:
+        gastoAbonoNota.trim() ||
+        (nextSaldo <= 0.01 ? 'Liquidación total' : 'Abono a gasto de jornada'),
+    };
+    const updated = applyAbonoToEgreso(payingGasto, newAbono);
+
+    onRequestMutation({
+      title: nextSaldo <= 0.01 ? 'Liquidar gasto de jornada' : 'Registrar abono a gasto',
+      description: `Se actualizará el saldo del gasto "${payingGasto.concepto}" en "${egresosTabName}".`,
+      sheetTab: egresosTabName,
+      details: [
+        { label: 'Concepto', value: payingGasto.concepto },
+        { label: 'Abono', value: formatCurrency(montoAbono) },
+        { label: 'Método', value: cleanMetodo },
+        { label: 'Restante por pagar', value: formatCurrency(nextSaldo) },
+      ],
+      confirmLabel: nextSaldo <= 0.01 ? 'Liquidar gasto' : 'Guardar abono',
+      onConfirm: async () => {
+        await onUpdateEgreso(updated);
+        setGastoAbonoMonto(nextSaldo > 0.01 ? String(nextSaldo) : '');
+        setGastoAbonoNota('');
+        if (nextSaldo <= 0.01) {
+          setPayingGastoId(null);
+        }
+      },
+    });
+  };
+
   const openEditGastoModal = (eg: Egreso) => {
+    const pay = getEgresoPaymentSummary(eg);
     setEditingGasto(eg);
     setEditGastoFecha(eg.fecha);
     setEditGastoCategoria(eg.categoria || 'Gasolina');
     setEditGastoConcepto(eg.concepto);
     setEditGastoMonto(String(eg.monto));
     setEditGastoNotas(eg.notas || '');
+    setEditGastoEstadoPago(pay.estadoPago);
+    setEditGastoMetodoPago(pay.metodoPago === 'Crédito' ? 'Efectivo' : pay.metodoPago);
   };
 
   const handleSaveEditGasto = (e: React.FormEvent) => {
@@ -901,6 +1041,27 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
     const montoNum = parseFloat(editGastoMonto);
     if (!editGastoConcepto.trim() || !montoNum || montoNum <= 0) return;
 
+    const currentPay = getEgresoPaymentSummary(editingGasto);
+    let nextEstado: EstadoPago = editGastoEstadoPago;
+    let nextPagado = currentPay.montoPagado;
+    let nextMetodo: MetodoPago = editGastoMetodoPago;
+    let nextAbonos: TicketAbono[] = currentPay.abonos;
+
+    if (editGastoEstadoPago === 'Pagado') {
+      nextPagado = montoNum;
+      nextEstado = 'Pagado';
+    } else if (editGastoEstadoPago === 'Pendiente') {
+      nextPagado = 0;
+      nextEstado = 'Pendiente';
+      nextMetodo = 'Crédito';
+      nextAbonos = [];
+    } else {
+      nextPagado = Math.min(montoNum, Math.max(0, roundMoney(currentPay.montoPagado)));
+      const rem = Math.max(0, roundMoney(montoNum - nextPagado));
+      nextEstado = rem <= 0.01 ? 'Pagado' : nextPagado > 0 ? 'Parcial' : 'Pendiente';
+    }
+    const nextSaldo = Math.max(0, roundMoney(montoNum - nextPagado));
+
     const updated: Egreso = {
       ...editingGasto,
       fecha: editGastoFecha,
@@ -908,6 +1069,11 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
       concepto: editGastoConcepto.trim(),
       monto: montoNum,
       notas: editGastoNotas.trim(),
+      metodoPago: nextMetodo,
+      estadoPago: nextEstado,
+      montoPagado: nextPagado,
+      saldoPendiente: nextSaldo <= 0.01 ? 0 : nextSaldo,
+      abonos: nextAbonos,
     };
 
     onRequestMutation({
@@ -919,6 +1085,13 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
         { label: 'Categoría', value: updated.categoria },
         { label: 'Concepto', value: updated.concepto },
         { label: 'Monto', value: formatCurrency(updated.monto) },
+        {
+          label: 'Estado de pago',
+          value:
+            nextEstado === 'Pagado'
+              ? `Pagado (${nextMetodo})`
+              : `${nextEstado} · Por pagar ${formatCurrency(nextSaldo)}`,
+        },
       ],
       confirmLabel: 'Guardar cambios',
       onConfirm: async () => {
@@ -1541,7 +1714,7 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
                     {(selectedFondoRuta > 0 || selectedCobranza.cobradoEfectivo > 0) && (
                       <span
                         className="font-bold text-[var(--theme-primary)]"
-                        title="Fondo de ruta + Cobrado en efectivo − Gastos de jornada"
+                        title="Fondo de ruta + Cobrado en efectivo − Gastos pagados en efectivo"
                       >
                         Efectivo en ruta: {formatCurrency(selectedEfectivoEsperado)}
                       </span>
@@ -1559,7 +1732,13 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
                       <span>Gastos de esta jornada ({selectedJornadaEgresos.length})</span>
                     </h3>
                     <p className="text-xs text-[#6E6259] tabular-nums mt-0.5">
-                      Total gastado: <strong className="text-[#B91C1C]">-{formatCurrency(selectedTotalGastos)}</strong> · Se restan del total de la jornada (en Egresos son solo visuales).
+                      Total gastado: <strong className="text-[#B91C1C]">-{formatCurrency(selectedTotalGastos)}</strong>
+                      {selectedGastosPorPagar.pendientesCount > 0 && (
+                        <span className="ml-2 text-amber-800 font-semibold">
+                          · Por pagar: {formatCurrency(selectedGastosPorPagar.saldoPendiente)} ({selectedGastosPorPagar.pendientesCount})
+                        </span>
+                      )}
+                      {' '}· Se restan del total de la jornada (en Egresos son solo visuales).
                     </p>
                   </div>
                   {onSaveEgreso && (
@@ -1646,6 +1825,71 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
                         className="w-full h-10 rounded-xl border border-[#D8D1C7] bg-white px-3 text-xs text-[#1F1A17]"
                       />
                     </div>
+
+                    {/* Payment status controls */}
+                    <div className="rounded-xl border border-[#E7E3DC] bg-white p-3 space-y-2.5">
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[
+                          { id: 'Pagado' as const, label: 'Pagado' },
+                          { id: 'Parcial' as const, label: 'Abono inicial' },
+                          { id: 'Crédito' as const, label: 'Pendiente' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setGastoPaymentMode(opt.id)}
+                            className={`min-h-[34px] rounded-lg text-xs font-bold border transition-colors ${
+                              gastoPaymentMode === opt.id
+                                ? 'bg-[var(--theme-primary)] text-white border-[var(--theme-primary)]'
+                                : 'bg-[#FAF8F5] text-[#49403A] border-[#D8D1C7]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      {gastoPaymentMode !== 'Crédito' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#6E6259] mb-1">
+                              Método de pago
+                            </label>
+                            <select
+                              value={gastoMetodoPago === 'Crédito' ? 'Efectivo' : gastoMetodoPago}
+                              onChange={(e) => setGastoMetodoPago(e.target.value as MetodoPago)}
+                              className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs font-semibold text-[#1F1A17]"
+                            >
+                              <option value="Efectivo">Efectivo</option>
+                              <option value="Transferencia">Transferencia</option>
+                              <option value="Tarjeta">Tarjeta</option>
+                            </select>
+                          </div>
+                          {gastoPaymentMode === 'Parcial' && (
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#6E6259] mb-1">
+                                Abono inicial ($)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                max={parseFloat(gastoMonto) || undefined}
+                                value={gastoAbonoInicial}
+                                onChange={(e) => setGastoAbonoInicial(e.target.value)}
+                                placeholder="0.00"
+                                className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs font-mono font-bold text-[#1F1A17]"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {gastoPaymentMode === 'Crédito' && (
+                        <p className="text-[11px] text-[#B91C1C] font-semibold">
+                          Quedará pendiente por pagar y no descontará efectivo de ruta hasta que registres el pago.
+                        </p>
+                      )}
+                    </div>
+
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
@@ -1670,24 +1914,67 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-[#EFECE6]">
-                    {selectedJornadaEgresos.map((eg) => (
+                    {selectedJornadaEgresos.map((eg) => {
+                      const pay = getEgresoPaymentSummary(eg);
+                      return (
                       <div
                         key={eg.id}
-                        className="px-5 py-3 flex items-center justify-between gap-3 text-xs"
+                        className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
                       >
                         <div className="min-w-0">
-                          <p className="text-sm font-bold text-[#1F1A17] truncate">
-                            {eg.concepto}
-                          </p>
-                          <p className="text-[#6E6259] mt-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-bold text-[#1F1A17] truncate">
+                              {eg.concepto}
+                            </p>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                                pay.estadoPago === 'Pagado'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : pay.estadoPago === 'Parcial'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-red-50 text-red-700 border-red-200'
+                              }`}
+                            >
+                              {pay.estadoPago === 'Pagado' ? (
+                                <CheckCircle2 className="w-3 h-3" />
+                              ) : (
+                                <Clock className="w-3 h-3" />
+                              )}
+                              <span>
+                                {pay.estadoPago === 'Pagado'
+                                  ? `Pagado${pay.metodoPago !== 'Crédito' ? ` · ${pay.metodoPago}` : ''}`
+                                  : pay.estadoPago === 'Parcial'
+                                  ? `Parcial · Falta ${formatCurrency(pay.saldoPendiente)}`
+                                  : `Pendiente · Por pagar ${formatCurrency(pay.saldoPendiente)}`}
+                              </span>
+                            </span>
+                          </div>
+                          <p className="text-[#6E6259] mt-0.5 tabular-nums">
                             {formatDateShort(eg.fecha)} · {eg.categoria}
+                            {pay.estadoPago === 'Parcial'
+                              ? ` · Abonado: ${formatCurrency(pay.montoPagado)}`
+                              : ''}
                             {eg.notas ? ` · ${eg.notas}` : ''}
                           </p>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1 shrink-0 self-end sm:self-center">
                           <span className="text-sm font-bold text-[#B91C1C] tabular-nums mr-1">
                             -{formatCurrency(eg.monto)}
                           </span>
+                          {onUpdateEgreso && (pay.saldoPendiente > 0.01 || pay.abonos.length > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => openPayingGastoModal(eg)}
+                              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 border ${
+                                pay.saldoPendiente > 0.01
+                                  ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                                  : 'bg-white border-[#D8D1C7] text-[#49403A] hover:bg-[#FAF8F5]'
+                              }`}
+                            >
+                              <Wallet className="w-3.5 h-3.5" />
+                              <span>{pay.saldoPendiente > 0.01 ? 'Abonar' : 'Pagos'}</span>
+                            </button>
+                          )}
                           {eg.rowNumber && onUpdateEgreso && (
                             <button
                               type="button"
@@ -1712,7 +1999,8 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2583,6 +2871,38 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
                   className="w-full h-11 rounded-xl border border-[#D8D1C7] px-3.5 text-sm font-mono text-[#1F1A17]"
                 />
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#6E6259] mb-1">
+                    Estado de pago
+                  </label>
+                  <select
+                    value={editGastoEstadoPago}
+                    onChange={(e) => setEditGastoEstadoPago(e.target.value as EstadoPago)}
+                    className="w-full h-11 rounded-xl border border-[#D8D1C7] bg-white px-3 text-sm text-[#1F1A17]"
+                  >
+                    <option value="Pagado">Pagado</option>
+                    <option value="Parcial">Parcial</option>
+                    <option value="Pendiente">Pendiente</option>
+                  </select>
+                </div>
+                {editGastoEstadoPago !== 'Pendiente' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-[#6E6259] mb-1">
+                      Método
+                    </label>
+                    <select
+                      value={editGastoMetodoPago === 'Crédito' ? 'Efectivo' : editGastoMetodoPago}
+                      onChange={(e) => setEditGastoMetodoPago(e.target.value as MetodoPago)}
+                      className="w-full h-11 rounded-xl border border-[#D8D1C7] bg-white px-3 text-sm text-[#1F1A17]"
+                    >
+                      <option value="Efectivo">Efectivo</option>
+                      <option value="Transferencia">Transferencia</option>
+                      <option value="Tarjeta">Tarjeta</option>
+                    </select>
+                  </div>
+                )}
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-[#6E6259] mb-1">Notas</label>
                 <input
@@ -2612,6 +2932,185 @@ export const JornadasView: React.FC<JornadasViewProps> = ({
           </form>
         </div>
       )}
+
+      {/* Modal: Abonos / Pagos de gasto de jornada */}
+      {payingGasto && (() => {
+        const pay = getEgresoPaymentSummary(payingGasto);
+        return (
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4">
+            <div className="w-full max-w-md max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white border border-[#E7E3DC] shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-6 py-4 border-b border-[#EFECE6]">
+                <div className="min-w-0">
+                  <h3 className="text-lg font-bold text-[#1F1A17] truncate">
+                    Pagos y abonos del gasto
+                  </h3>
+                  <p className="text-xs text-[#6E6259] truncate">
+                    {payingGasto.concepto} · {formatDateShort(payingGasto.fecha)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPayingGastoId(null)}
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#6E6259] hover:bg-[#F5F2EC]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#FAF8F5] border border-[#E7E3DC] p-3 text-center tabular-nums">
+                  <div>
+                    <p className="text-[11px] text-[#6E6259]">Total</p>
+                    <p className="text-sm font-bold text-[#1F1A17]">
+                      {formatCurrency(payingGasto.monto)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-[#6E6259]">Pagado</p>
+                    <p className="text-sm font-bold text-emerald-700">
+                      {formatCurrency(pay.montoPagado)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-[#6E6259]">Por pagar</p>
+                    <p
+                      className={`text-sm font-bold ${
+                        pay.saldoPendiente > 0.01 ? 'text-[#B91C1C]' : 'text-emerald-700'
+                      }`}
+                    >
+                      {formatCurrency(pay.saldoPendiente)}
+                    </p>
+                  </div>
+                </div>
+
+                {pay.saldoPendiente > 0.01 && (
+                  <form
+                    onSubmit={(ev) => handleSaveAbonoGastoJornada(ev, false)}
+                    className="rounded-xl border border-[#E7E3DC] p-4 space-y-3 bg-white"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#1F1A17]">
+                        Registrar abono o pago
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(ev) => handleSaveAbonoGastoJornada(ev, true)}
+                        className="text-xs font-bold text-emerald-700 hover:underline"
+                      >
+                        Liquidar total ({formatCurrency(pay.saldoPendiente)})
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#6E6259] mb-1">
+                          Monto ($) *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          max={pay.saldoPendiente}
+                          required
+                          value={gastoAbonoMonto}
+                          onChange={(e) => setGastoAbonoMonto(e.target.value)}
+                          className="w-full h-10 rounded-xl border border-[#D8D1C7] px-3 text-sm font-mono font-bold text-[#1F1A17]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#6E6259] mb-1">
+                          Método
+                        </label>
+                        <select
+                          value={gastoAbonoMetodo === 'Crédito' ? 'Efectivo' : gastoAbonoMetodo}
+                          onChange={(e) => setGastoAbonoMetodo(e.target.value as MetodoPago)}
+                          className="w-full h-10 rounded-xl border border-[#D8D1C7] bg-white px-2.5 text-xs font-semibold text-[#1F1A17]"
+                        >
+                          <option value="Efectivo">Efectivo</option>
+                          <option value="Transferencia">Transferencia</option>
+                          <option value="Tarjeta">Tarjeta</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#6E6259] mb-1">
+                          Fecha
+                        </label>
+                        <input
+                          type="date"
+                          value={gastoAbonoFecha}
+                          onChange={(e) => setGastoAbonoFecha(e.target.value)}
+                          className="w-full h-10 rounded-xl border border-[#D8D1C7] px-3 text-xs text-[#1F1A17]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#6E6259] mb-1">
+                          Nota (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={gastoAbonoNota}
+                          onChange={(e) => setGastoAbonoNota(e.target.value)}
+                          placeholder="Referencia, recibo..."
+                          className="w-full h-10 rounded-xl border border-[#D8D1C7] px-3 text-xs text-[#1F1A17]"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      className="w-full min-h-[42px] rounded-xl bg-[var(--theme-primary)] text-xs font-bold text-white hover:bg-[var(--theme-primary-hover)]"
+                    >
+                      Guardar abono
+                    </button>
+                  </form>
+                )}
+
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold text-[#6E6259]">
+                    Historial de abonos ({pay.abonos.length})
+                  </h4>
+                  {pay.abonos.length === 0 ? (
+                    <p className="text-xs text-[#8C7E73]">
+                      Aún no hay abonos registrados para este gasto.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#EFECE6] rounded-xl border border-[#E7E3DC] overflow-hidden">
+                      {pay.abonos.map((ab) => (
+                        <div
+                          key={ab.id}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs bg-white"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#1F1A17]">
+                              {formatDateShort(ab.fecha)} · {ab.metodoPago}
+                            </p>
+                            {ab.notas && (
+                              <p className="text-[11px] text-[#6E6259] truncate">{ab.notas}</p>
+                            )}
+                          </div>
+                          <span className="font-mono font-bold text-emerald-700 tabular-nums shrink-0">
+                            {formatCurrency(ab.monto)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-6 py-3.5 bg-[#FAF8F5] border-t border-[#EFECE6] flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPayingGastoId(null)}
+                  className="min-h-[40px] px-4 rounded-xl border border-[#D8D1C7] bg-white text-xs font-semibold text-[#49403A]"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

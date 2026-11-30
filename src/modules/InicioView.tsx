@@ -28,7 +28,10 @@ import {
   computeIncomeSummaryForPeriod,
   getGeneralEgresos,
 } from '../utils/incomeConsolidation';
-import { getTicketPaymentSummary } from '../utils/paymentHelpers';
+import {
+  computeEgresosSaldoPendiente,
+  getTicketPaymentSummary,
+} from '../utils/paymentHelpers';
 
 interface InicioViewProps {
   dataset: BusinessDataset;
@@ -152,6 +155,7 @@ export const InicioView: React.FC<InicioViewProps> = ({
     },
     { total: 0, count: 0 }
   );
+  const porPagar = computeEgresosSaldoPendiente(dataset.egresos || []);
   const clientesSinCompra15 = dataset.clientes
     .map((cliente) => ({
       cliente,
@@ -355,6 +359,18 @@ export const InicioView: React.FC<InicioViewProps> = ({
               </button>
             ) : (
               <span className="text-emerald-700 font-semibold">Sin saldos por cobrar</span>
+            )}
+            {porPagar.pendientesCount > 0 && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('egresos')}
+                  className="font-bold text-amber-800 hover:underline"
+                >
+                  Por pagar: {formatCurrency(porPagar.saldoPendiente)} ({porPagar.pendientesCount})
+                </button>
+              </>
             )}
           </p>
         </div>

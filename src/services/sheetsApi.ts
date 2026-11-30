@@ -35,7 +35,10 @@ import {
   normalizeText,
   parseNumericValue,
 } from '../utils/formatters';
-import { getTicketPaymentSummary } from '../utils/paymentHelpers';
+import {
+  getEgresoPaymentSummary,
+  getTicketPaymentSummary,
+} from '../utils/paymentHelpers';
 import {
   buildTicketDetalleTexto,
   computeTicketTotals,
@@ -130,7 +133,20 @@ export const TAB_HEADERS: Record<LogicalTabKey, string[]> = {
   ],
   otrosIngresos: ['ID', 'Fecha', 'Categoria', 'Concepto', 'Monto', 'Notas'],
   conceptosIngreso: ['ID', 'Concepto', 'Categoria', 'Monto Sugerido'],
-  egresos: ['ID', 'Fecha', 'Categoria', 'Concepto', 'Monto', 'Notas', 'Jornada ID'],
+  egresos: [
+    'ID',
+    'Fecha',
+    'Categoria',
+    'Concepto',
+    'Monto',
+    'Notas',
+    'Jornada ID',
+    'Metodo Pago',
+    'Estado Pago',
+    'Monto Pagado',
+    'Saldo Pendiente',
+    'Abonos JSON',
+  ],
   conceptosGasto: ['ID', 'Concepto', 'Categoria', 'Monto Sugerido'],
   sueldos: ['ID', 'Fecha', 'Trabajador', 'Concepto', 'Monto', 'Notas'],
   finanzasMensuales: [
@@ -394,7 +410,7 @@ const CURRENCY_HEADER_NORMS: Partial<Record<LogicalTabKey, string[]>> = {
   jornadas: ['fondoruta', 'totalimporte', 'importe', 'total'],
   otrosIngresos: ['monto', 'importe', 'total', 'ingreso'],
   conceptosIngreso: ['montosugerido', 'monto', 'importe'],
-  egresos: ['monto', 'importe', 'total', 'costo', 'gasto'],
+  egresos: ['monto', 'importe', 'total', 'costo', 'gasto', 'montopagado', 'saldopendiente'],
   conceptosGasto: ['montosugerido', 'monto', 'costo', 'precio', 'importe'],
   sueldos: ['monto', 'sueldo', 'importe', 'pago'],
   finanzasMensuales: [
@@ -1012,15 +1028,23 @@ export async function createAstorgaSpreadsheet(
     if (seedDataset.egresos.length > 0) {
       batchData.push({
         range: `${quoteSheetName(DEFAULT_TAB_NAMES.egresos)}!A2`,
-        values: seedDataset.egresos.map((e) => [
-          e.id,
-          asLiteralText(e.fecha),
-          e.categoria,
-          e.concepto,
-          e.monto,
-          e.notas || '',
-          e.jornadaId || '',
-        ]),
+        values: seedDataset.egresos.map((e) => {
+          const pay = getEgresoPaymentSummary(e);
+          return [
+            e.id,
+            asLiteralText(e.fecha),
+            e.categoria,
+            e.concepto,
+            e.monto,
+            e.notas || '',
+            e.jornadaId || '',
+            pay.metodoPago,
+            pay.estadoPago,
+            pay.montoPagado,
+            pay.saldoPendiente,
+            JSON.stringify(pay.abonos || []),
+          ];
+        }),
       });
     }
     if (seedDataset.conceptosGasto.length > 0) {
@@ -1633,6 +1657,11 @@ function getFieldAliases(key: LogicalTabKey, standardHeader: string): string[] {
       monto: ['Monto', 'Importe', 'Total', 'Costo', 'Gasto'],
       notas: ['Notas', 'Observaciones', 'Comentarios'],
       jornadaid: ['Jornada ID', 'JornadaID', 'Jornada'],
+      metodopago: ['Metodo Pago', 'Método Pago', 'Forma Pago'],
+      estadopago: ['Estado Pago', 'Estatus Pago', 'Estado'],
+      montopagado: ['Monto Pagado', 'Pagado', 'Abonado'],
+      saldopendiente: ['Saldo Pendiente', 'Saldo', 'Pendiente', 'Por Pagar'],
+      abonosjson: ['Abonos JSON', 'Abonos', 'Pagos JSON'],
     },
     conceptosGasto: {
       id: ['ID', 'Concepto ID'],
@@ -2194,6 +2223,62 @@ export async function loadAllBusinessData(
         const concepto = getCell(row, headerIdx, ['Concepto', 'Descripcion', 'Detalle', 'Nombre'], 3);
         if (!concepto) continue;
         const jornadaId = getCell(row, headerIdx, ['Jornada ID', 'JornadaID', 'Jornada'], 6);
+        const metodoPagoRaw = getCell(
+          row,
+          headerIdx,
+          getFieldAliases('egresos', 'Metodo Pago'),
+          firstRowHasHeaders ? -1 : 7
+        );
+        const estadoPagoRaw = getCell(
+          row,
+          headerIdx,
+          getFieldAliases('egresos', 'Estado Pago'),
+          firstRowHasHeaders ? -1 : 8
+        );
+        const montoPagadoRaw = getCell(
+          row,
+          headerIdx,
+          getFieldAliases('egresos', 'Monto Pagado'),
+          firstRowHasHeaders ? -1 : 9
+        );
+        const saldoPendienteRaw = getCell(
+          row,
+          headerIdx,
+          getFieldAliases('egresos', 'Saldo Pendiente'),
+          firstRowHasHeaders ? -1 : 10
+        );
+        const abonosJson = getCell(
+          row,
+          headerIdx,
+          getFieldAliases('egresos', 'Abonos JSON'),
+          firstRowHasHeaders ? -1 : 11
+        );
+
+        const hasExplicitPaymentData = Boolean(
+          estadoPagoRaw || montoPagadoRaw || saldoPendienteRaw
+        );
+        const estadoNorm = normalizeText(estadoPagoRaw);
+        const estadoPago: EstadoPago | undefined = !estadoPagoRaw
+          ? undefined
+          : estadoNorm.includes('parcial')
+          ? 'Parcial'
+          : estadoNorm.includes('pend') || estadoNorm.includes('cred') || estadoNorm.includes('pagar')
+          ? 'Pendiente'
+          : 'Pagado';
+
+        const metodoNorm = normalizeText(metodoPagoRaw);
+        const metodoPago: MetodoPago | undefined = !metodoPagoRaw
+          ? undefined
+          : metodoNorm.includes('trans')
+          ? 'Transferencia'
+          : metodoNorm.includes('tarj')
+          ? 'Tarjeta'
+          : metodoNorm.includes('cred') || metodoNorm.includes('fiad')
+          ? 'Crédito'
+          : 'Efectivo';
+
+        const abonos = parseJsonArrayField<TicketAbono>(abonosJson);
+
         dataset.egresos.push({
           id: getCell(row, headerIdx, ['ID', 'Egreso ID', 'Folio'], 0) || `EGR-${rowNumber}`,
           fecha: normalizeSheetDate(getCell(row, headerIdx, ['Fecha', 'Fecha Gasto'], 1)),
@@ -2204,6 +2289,19 @@ export async function loadAllBusinessData(
           ),
           notas: getCell(row, headerIdx, ['Notas', 'Observaciones', 'Comentarios'], 5),
           ...(jornadaId ? { jornadaId } : {}),
+          ...(metodoPago ? { metodoPago } : {}),
+          ...(hasExplicitPaymentData
+            ? {
+                estadoPago,
+                montoPagado:
+                  montoPagadoRaw !== '' ? Math.max(0, parseNumericValue(montoPagadoRaw)) : undefined,
+                saldoPendiente:
+                  saldoPendienteRaw !== ''
+                    ? Math.max(0, parseNumericValue(saldoPendienteRaw))
+                    : undefined,
+              }
+            : {}),
+          ...(abonos.length > 0 ? { abonos } : {}),
           rowNumber,
         });
       } else if (key === 'conceptosGasto') {
@@ -3372,6 +3470,10 @@ export async function appendEgreso(
   egreso: Omit<Egreso, 'id'>
 ): Promise<Egreso> {
   const id = `EGR-${Date.now().toString().slice(-6)}`;
+  const pay = getEgresoPaymentSummary({
+    ...egreso,
+    id,
+  });
   await appendMappedRow(token, spreadsheetId, tabName, 'egresos', [
     { standardHeader: 'ID', aliases: getFieldAliases('egresos', 'ID'), value: id },
     {
@@ -3400,8 +3502,41 @@ export async function appendEgreso(
       aliases: getFieldAliases('egresos', 'Jornada ID'),
       value: egreso.jornadaId || '',
     },
+    {
+      standardHeader: 'Metodo Pago',
+      aliases: getFieldAliases('egresos', 'Metodo Pago'),
+      value: pay.metodoPago,
+    },
+    {
+      standardHeader: 'Estado Pago',
+      aliases: getFieldAliases('egresos', 'Estado Pago'),
+      value: pay.estadoPago,
+    },
+    {
+      standardHeader: 'Monto Pagado',
+      aliases: getFieldAliases('egresos', 'Monto Pagado'),
+      value: pay.montoPagado,
+    },
+    {
+      standardHeader: 'Saldo Pendiente',
+      aliases: getFieldAliases('egresos', 'Saldo Pendiente'),
+      value: pay.saldoPendiente,
+    },
+    {
+      standardHeader: 'Abonos JSON',
+      aliases: getFieldAliases('egresos', 'Abonos JSON'),
+      value: JSON.stringify(pay.abonos),
+    },
   ]);
-  return { ...egreso, id };
+  return {
+    ...egreso,
+    id,
+    metodoPago: pay.metodoPago,
+    estadoPago: pay.estadoPago,
+    montoPagado: pay.montoPagado,
+    saldoPendiente: pay.saldoPendiente,
+    abonos: pay.abonos,
+  };
 }
 
 export async function appendConceptoGasto(
@@ -3861,6 +3996,7 @@ export async function updateEgresoRow(
   if (!egreso.rowNumber || egreso.rowNumber < 2) {
     throw new Error('No se encontró la fila del egreso en Google Sheets.');
   }
+  const pay = getEgresoPaymentSummary(egreso);
   await updateMappedRow(token, spreadsheetId, tabName, 'egresos', egreso.rowNumber, [
     { standardHeader: 'ID', aliases: getFieldAliases('egresos', 'ID'), value: egreso.id },
     {
@@ -3892,6 +4028,31 @@ export async function updateEgresoRow(
       standardHeader: 'Jornada ID',
       aliases: getFieldAliases('egresos', 'Jornada ID'),
       value: egreso.jornadaId || '',
+    },
+    {
+      standardHeader: 'Metodo Pago',
+      aliases: getFieldAliases('egresos', 'Metodo Pago'),
+      value: pay.metodoPago,
+    },
+    {
+      standardHeader: 'Estado Pago',
+      aliases: getFieldAliases('egresos', 'Estado Pago'),
+      value: pay.estadoPago,
+    },
+    {
+      standardHeader: 'Monto Pagado',
+      aliases: getFieldAliases('egresos', 'Monto Pagado'),
+      value: pay.montoPagado,
+    },
+    {
+      standardHeader: 'Saldo Pendiente',
+      aliases: getFieldAliases('egresos', 'Saldo Pendiente'),
+      value: pay.saldoPendiente,
+    },
+    {
+      standardHeader: 'Abonos JSON',
+      aliases: getFieldAliases('egresos', 'Abonos JSON'),
+      value: JSON.stringify(pay.abonos),
     },
   ]);
 }

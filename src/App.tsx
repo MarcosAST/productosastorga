@@ -2776,6 +2776,13 @@ export default function App() {
                   monto: egreso.monto,
                   notas: egreso.notas,
                   jornadaId: egreso.jornadaId || '',
+                  ...(egreso.metodoPago ? { metodoPago: egreso.metodoPago } : {}),
+                  ...(egreso.estadoPago ? { estadoPago: egreso.estadoPago } : {}),
+                  ...(egreso.montoPagado !== undefined ? { montoPagado: egreso.montoPagado } : {}),
+                  ...(egreso.saldoPendiente !== undefined
+                    ? { saldoPendiente: egreso.saldoPendiente }
+                    : {}),
+                  ...(egreso.abonos ? { abonos: egreso.abonos } : {}),
                 },
               }
             : a
