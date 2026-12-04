@@ -2,6 +2,7 @@ import {
   Cliente,
   ConceptoGasto,
   ConceptoIngreso,
+  CostoProducto,
   Egreso,
   FinanzaMensual,
   IngresoOtro,
@@ -275,6 +276,29 @@ export type OfflineQueuedAction =
       type: 'close_month';
       closedRecord: FinanzaMensual;
       nextMonthRecord: FinanzaMensual;
+    }
+  | {
+      qid: string;
+      createdAt: string;
+      summary: string;
+      type: 'create_costo_producto';
+      tempId: string;
+      draft: Omit<CostoProducto, 'id'>;
+    }
+  | {
+      qid: string;
+      createdAt: string;
+      summary: string;
+      type: 'update_costo_producto';
+      costo: CostoProducto;
+    }
+  | {
+      qid: string;
+      createdAt: string;
+      summary: string;
+      type: 'delete_costo_producto';
+      id: string;
+      rowNumber?: number;
     };
 
 const MANUAL_OFFLINE_KEY = 'astorga_manual_offline_v1';

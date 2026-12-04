@@ -3,6 +3,10 @@ import {
   Cliente,
   ConceptoGasto,
   ConceptoIngreso,
+  CostoGasConfig,
+  CostoManoObraConfig,
+  CostoMaterialItem,
+  CostoProducto,
   DescuentoTipo,
   DriveSpreadsheetFile,
   Egreso,
@@ -65,6 +69,7 @@ export const DEFAULT_TAB_NAMES: SheetTabMapping = {
   conceptosGasto: 'ConceptosGasto',
   sueldos: 'Sueldos',
   finanzasMensuales: 'FinanzasMensuales',
+  costosProductos: 'CostosProductos',
   configuracion: 'Configuracion',
 };
 
@@ -161,6 +166,24 @@ export const TAB_HEADERS: Record<LogicalTabKey, string[]> = {
     'Cerrado',
     'Fecha Cierre',
   ],
+  costosProductos: [
+    'ID',
+    'Fecha Actualizacion',
+    'Producto ID',
+    'Producto',
+    'Piezas Por Lote',
+    'Tiempo Elaboracion Min',
+    'Costo Materiales',
+    'Costo Gas',
+    'Costo Mano Obra',
+    'Otros Costos',
+    'Costo Total Lote',
+    'Costo Unitario',
+    'Materiales JSON',
+    'Gas Config JSON',
+    'Mano Obra Config JSON',
+    'Notas',
+  ],
   configuracion: ['Clave', 'Valor JSON', 'Actualizado'],
 };
 
@@ -218,12 +241,21 @@ const TAB_ALIASES: Record<LogicalTabKey, string[]> = {
     'fondo base',
     'cierres',
   ],
+  costosProductos: [
+    'costosproductos',
+    'costos productos',
+    'costos producto',
+    'costos',
+    'costeo',
+    'recetas',
+  ],
   configuracion: ['configuracion', 'ajustes', 'respaldo', 'settings'],
 };
 
 // Specificity order for partial alias matching so multi-word names never get stolen
 const PARTIAL_MATCH_ORDER: LogicalTabKey[] = [
   'movimientosInventario',
+  'costosProductos',
   'conceptosIngreso',
   'conceptosGasto',
   'otrosIngresos',
@@ -392,6 +424,7 @@ const TAB_COLORS: Record<string, { red: number; green: number; blue: number }> =
   conceptosGasto: { red: 0.78, green: 0.42, blue: 0.1 },
   sueldos: { red: 0.58, green: 0.15, blue: 0.38 },
   finanzasMensuales: { red: 0.18, green: 0.2, blue: 0.24 },
+  costosProductos: { red: 0.56, green: 0.38, blue: 0.14 },
   configuracion: { red: 0.38, green: 0.36, blue: 0.42 },
 };
 
@@ -422,6 +455,14 @@ const CURRENCY_HEADER_NORMS: Partial<Record<LogicalTabKey, string[]>> = {
     'utilidadneta',
     'fondototal',
   ],
+  costosProductos: [
+    'costomateriales',
+    'costogas',
+    'costomanoobra',
+    'otroscostos',
+    'costototallote',
+    'costounitario',
+  ],
 };
 
 const INTEGER_HEADER_NORMS: Partial<Record<LogicalTabKey, string[]>> = {
@@ -429,6 +470,7 @@ const INTEGER_HEADER_NORMS: Partial<Record<LogicalTabKey, string[]>> = {
   tickets: ['totalpiezas', 'piezas', 'cantidad'],
   jornadas: ['totaltickets', 'totalpiezas', 'piezas'],
   movimientosInventario: ['cantidad', 'stockresultante'],
+  costosProductos: ['piezasporlote', 'tiempoelaboracionmin'],
 };
 
 const TEXT_HEADER_NORMS: Partial<Record<LogicalTabKey, string[]>> = {
@@ -440,6 +482,7 @@ const TEXT_HEADER_NORMS: Partial<Record<LogicalTabKey, string[]>> = {
   egresos: ['fecha'],
   sueldos: ['fecha'],
   finanzasMensuales: ['mes', 'fechacierre'],
+  costosProductos: ['fechaactualizacion'],
   configuracion: ['clave', 'actualizado'],
 };
 
@@ -1088,6 +1131,29 @@ export async function createAstorgaSpreadsheet(
         ]),
       });
     }
+    if (seedDataset.costosProductos && seedDataset.costosProductos.length > 0) {
+      batchData.push({
+        range: `${quoteSheetName(DEFAULT_TAB_NAMES.costosProductos)}!A2`,
+        values: seedDataset.costosProductos.map((c) => [
+          c.id,
+          asLiteralText(c.fechaActualizacion),
+          c.productoId,
+          c.productoNombre,
+          c.piezasPorLote,
+          c.tiempoElaboracionMin,
+          c.costoMateriales,
+          c.costoGas,
+          c.costoManoObra,
+          c.otrosCostos,
+          c.costoTotalLote,
+          c.costoUnitario,
+          JSON.stringify(c.materiales || []),
+          JSON.stringify(c.gasConfig || {}),
+          JSON.stringify(c.manoObraConfig || {}),
+          c.notas || '',
+        ]),
+      });
+    }
   }
 
   await googleFetch(
@@ -1228,6 +1294,7 @@ const KNOWN_HEADER_KEYWORDS: Record<LogicalTabKey, string[]> = {
   conceptosGasto: ['concepto', 'categoria', 'monto', 'montosugerido'],
   sueldos: ['trabajador', 'empleado', 'sueldo', 'monto', 'fecha'],
   finanzasMensuales: ['mes', 'fondobase', 'ingresos', 'egresos', 'utilidad'],
+  costosProductos: ['producto', 'piezasporlote', 'costomateriales', 'costogas', 'costounitario'],
   configuracion: ['clave', 'valorjson', 'valor', 'actualizado'],
 };
 
@@ -1689,6 +1756,24 @@ function getFieldAliases(key: LogicalTabKey, standardHeader: string): string[] {
       cerrado: ['Cerrado', 'Estado', 'Estatus'],
       fechacierre: ['Fecha Cierre', 'FechaCierre', 'Fecha'],
     },
+    costosProductos: {
+      id: ['ID', 'Costo ID'],
+      fechaactualizacion: ['Fecha Actualizacion', 'Fecha', 'Actualizado'],
+      productoid: ['Producto ID', 'ProductoID'],
+      producto: ['Producto', 'Producto Nombre', 'Nombre'],
+      piezasporlote: ['Piezas Por Lote', 'Piezas', 'Lote', 'Rendimiento'],
+      tiempoelaboracionmin: ['Tiempo Elaboracion Min', 'Tiempo Min', 'Tiempo Elaboracion', 'Tiempo'],
+      costomateriales: ['Costo Materiales', 'Materiales'],
+      costogas: ['Costo Gas', 'Gas'],
+      costomanoobra: ['Costo Mano Obra', 'Mano Obra', 'Mano de Obra'],
+      otroscostos: ['Otros Costos', 'Indirectos', 'Otros'],
+      costototallote: ['Costo Total Lote', 'Costo Total', 'Total Lote'],
+      costounitario: ['Costo Unitario', 'Costo Por Producto', 'Costo Pieza'],
+      materialesjson: ['Materiales JSON', 'Materiales Detalle'],
+      gasconfigjson: ['Gas Config JSON', 'Gas JSON'],
+      manoobraconfigjson: ['Mano Obra Config JSON', 'Mano Obra JSON'],
+      notas: ['Notas', 'Observaciones'],
+    },
     configuracion: {
       clave: ['Clave', 'Key', 'Nombre'],
       valorjson: ['Valor JSON', 'ValorJSON', 'Valor', 'JSON'],
@@ -1832,6 +1917,7 @@ export async function loadAllBusinessData(
     conceptosGasto: [],
     sueldos: [],
     finanzasMensuales: [],
+    costosProductos: [],
   };
 
   if (presentEntries.length === 0) return dataset;
@@ -2365,6 +2451,130 @@ export async function loadAllBusinessData(
           fechaCierre: normalizeSheetDate(
             getCell(row, headerIdx, ['Fecha Cierre', 'FechaCierre', 'Fecha'], 9)
           ),
+          rowNumber,
+        });
+      } else if (key === 'costosProductos') {
+        const productoNombre = getCell(
+          row,
+          headerIdx,
+          getFieldAliases('costosProductos', 'Producto'),
+          3
+        );
+        if (!productoNombre) continue;
+        const costoGas = parseNumericValue(
+          getCell(row, headerIdx, getFieldAliases('costosProductos', 'Costo Gas'), 7)
+        );
+        const costoManoObra = parseNumericValue(
+          getCell(row, headerIdx, getFieldAliases('costosProductos', 'Costo Mano Obra'), 8)
+        );
+        const tiempoElaboracionMin = Math.max(
+          0,
+          parseNumericValue(
+            getCell(
+              row,
+              headerIdx,
+              getFieldAliases('costosProductos', 'Tiempo Elaboracion Min'),
+              5
+            )
+          )
+        );
+        const materiales = parseJsonArrayField<CostoMaterialItem>(
+          getCell(row, headerIdx, getFieldAliases('costosProductos', 'Materiales JSON'), 12)
+        ).map((m, idx) => ({
+          id: String(m.id || `mat-${rowNumber}-${idx}`),
+          nombre: String(m.nombre || ''),
+          ...(m.cantidad ? { cantidad: String(m.cantidad) } : {}),
+          costo: Math.max(0, parseNumericValue(m.costo)),
+        }));
+        let parsedGas: Partial<CostoGasConfig> = {};
+        try {
+          const rawGas = getCell(
+            row,
+            headerIdx,
+            getFieldAliases('costosProductos', 'Gas Config JSON'),
+            13
+          );
+          if (rawGas) parsedGas = JSON.parse(rawGas);
+        } catch {
+          parsedGas = {};
+        }
+        let parsedMO: Partial<CostoManoObraConfig> = {};
+        try {
+          const rawMO = getCell(
+            row,
+            headerIdx,
+            getFieldAliases('costosProductos', 'Mano Obra Config JSON'),
+            14
+          );
+          if (rawMO) parsedMO = JSON.parse(rawMO);
+        } catch {
+          parsedMO = {};
+        }
+
+        const gasConfig: CostoGasConfig = {
+          modo: parsedGas.modo === 'tarifa_hora' ? 'tarifa_hora' : 'tanque',
+          precioTanque: parseNumericValue(parsedGas.precioTanque ?? 600),
+          capacidadTanque: parseNumericValue(parsedGas.capacidadTanque ?? 20),
+          unidadTanque: parsedGas.unidadTanque === 'L' ? 'L' : 'kg',
+          rendimientoHorasTanque: parseNumericValue(parsedGas.rendimientoHorasTanque ?? 25),
+          tiempoGasMinutos: parseNumericValue(parsedGas.tiempoGasMinutos ?? tiempoElaboracionMin),
+          tarifaHoraGas: parseNumericValue(parsedGas.tarifaHoraGas ?? 24),
+          costoGasCalculado: parseNumericValue(parsedGas.costoGasCalculado ?? costoGas),
+        };
+        const manoObraConfig: CostoManoObraConfig = {
+          trabajadores: Math.max(1, parseNumericValue(parsedMO.trabajadores ?? 1)),
+          modoTarifa:
+            parsedMO.modoTarifa === 'dia' || parsedMO.modoTarifa === 'fijo'
+              ? parsedMO.modoTarifa
+              : 'hora',
+          tarifaValor: parseNumericValue(parsedMO.tarifaValor ?? 50),
+          horasPorDia: Math.max(1, parseNumericValue(parsedMO.horasPorDia ?? 8)),
+          tiempoMinutos: parseNumericValue(parsedMO.tiempoMinutos ?? tiempoElaboracionMin),
+          costoManoObraCalculado: parseNumericValue(
+            parsedMO.costoManoObraCalculado ?? costoManoObra
+          ),
+        };
+
+        dataset.costosProductos.push({
+          id:
+            getCell(row, headerIdx, getFieldAliases('costosProductos', 'ID'), 0) ||
+            `CST-${rowNumber}`,
+          fechaActualizacion:
+            normalizeSheetDate(
+              getCell(row, headerIdx, getFieldAliases('costosProductos', 'Fecha Actualizacion'), 1)
+            ) || getTodayISO(),
+          productoId: getCell(
+            row,
+            headerIdx,
+            getFieldAliases('costosProductos', 'Producto ID'),
+            2
+          ),
+          productoNombre,
+          piezasPorLote: Math.max(
+            1,
+            parseNumericValue(
+              getCell(row, headerIdx, getFieldAliases('costosProductos', 'Piezas Por Lote'), 4)
+            )
+          ),
+          tiempoElaboracionMin,
+          materiales,
+          costoMateriales: parseNumericValue(
+            getCell(row, headerIdx, getFieldAliases('costosProductos', 'Costo Materiales'), 6)
+          ),
+          gasConfig,
+          costoGas,
+          manoObraConfig,
+          costoManoObra,
+          otrosCostos: parseNumericValue(
+            getCell(row, headerIdx, getFieldAliases('costosProductos', 'Otros Costos'), 9)
+          ),
+          costoTotalLote: parseNumericValue(
+            getCell(row, headerIdx, getFieldAliases('costosProductos', 'Costo Total Lote'), 10)
+          ),
+          costoUnitario: parseNumericValue(
+            getCell(row, headerIdx, getFieldAliases('costosProductos', 'Costo Unitario'), 11)
+          ),
+          notas: getCell(row, headerIdx, getFieldAliases('costosProductos', 'Notas'), 15),
           rowNumber,
         });
       }
@@ -4092,6 +4302,183 @@ export async function updateSueldoRow(
       standardHeader: 'Notas',
       aliases: getFieldAliases('sueldos', 'Notas'),
       value: sueldo.notas || '',
+    },
+  ]);
+}
+
+export async function appendCostoProducto(
+  token: string,
+  spreadsheetId: string,
+  tabName: string,
+  costo: Omit<CostoProducto, 'id'>
+): Promise<CostoProducto> {
+  const id = `CST-${Date.now().toString().slice(-6)}`;
+  await appendMappedRow(token, spreadsheetId, tabName, 'costosProductos', [
+    { standardHeader: 'ID', aliases: getFieldAliases('costosProductos', 'ID'), value: id },
+    {
+      standardHeader: 'Fecha Actualizacion',
+      aliases: getFieldAliases('costosProductos', 'Fecha Actualizacion'),
+      value: asLiteralText(costo.fechaActualizacion),
+    },
+    {
+      standardHeader: 'Producto ID',
+      aliases: getFieldAliases('costosProductos', 'Producto ID'),
+      value: costo.productoId,
+    },
+    {
+      standardHeader: 'Producto',
+      aliases: getFieldAliases('costosProductos', 'Producto'),
+      value: costo.productoNombre,
+    },
+    {
+      standardHeader: 'Piezas Por Lote',
+      aliases: getFieldAliases('costosProductos', 'Piezas Por Lote'),
+      value: costo.piezasPorLote,
+    },
+    {
+      standardHeader: 'Tiempo Elaboracion Min',
+      aliases: getFieldAliases('costosProductos', 'Tiempo Elaboracion Min'),
+      value: costo.tiempoElaboracionMin,
+    },
+    {
+      standardHeader: 'Costo Materiales',
+      aliases: getFieldAliases('costosProductos', 'Costo Materiales'),
+      value: costo.costoMateriales,
+    },
+    {
+      standardHeader: 'Costo Gas',
+      aliases: getFieldAliases('costosProductos', 'Costo Gas'),
+      value: costo.costoGas,
+    },
+    {
+      standardHeader: 'Costo Mano Obra',
+      aliases: getFieldAliases('costosProductos', 'Costo Mano Obra'),
+      value: costo.costoManoObra,
+    },
+    {
+      standardHeader: 'Otros Costos',
+      aliases: getFieldAliases('costosProductos', 'Otros Costos'),
+      value: costo.otrosCostos,
+    },
+    {
+      standardHeader: 'Costo Total Lote',
+      aliases: getFieldAliases('costosProductos', 'Costo Total Lote'),
+      value: costo.costoTotalLote,
+    },
+    {
+      standardHeader: 'Costo Unitario',
+      aliases: getFieldAliases('costosProductos', 'Costo Unitario'),
+      value: costo.costoUnitario,
+    },
+    {
+      standardHeader: 'Materiales JSON',
+      aliases: getFieldAliases('costosProductos', 'Materiales JSON'),
+      value: JSON.stringify(costo.materiales || []),
+    },
+    {
+      standardHeader: 'Gas Config JSON',
+      aliases: getFieldAliases('costosProductos', 'Gas Config JSON'),
+      value: JSON.stringify(costo.gasConfig || {}),
+    },
+    {
+      standardHeader: 'Mano Obra Config JSON',
+      aliases: getFieldAliases('costosProductos', 'Mano Obra Config JSON'),
+      value: JSON.stringify(costo.manoObraConfig || {}),
+    },
+    {
+      standardHeader: 'Notas',
+      aliases: getFieldAliases('costosProductos', 'Notas'),
+      value: costo.notas || '',
+    },
+  ]);
+  return { ...costo, id };
+}
+
+export async function updateCostoProductoRow(
+  token: string,
+  spreadsheetId: string,
+  tabName: string,
+  costo: CostoProducto
+): Promise<void> {
+  if (!costo.rowNumber || costo.rowNumber < 2) {
+    throw new Error('No se encontró la fila del costeo en Google Sheets.');
+  }
+  await updateMappedRow(token, spreadsheetId, tabName, 'costosProductos', costo.rowNumber, [
+    { standardHeader: 'ID', aliases: getFieldAliases('costosProductos', 'ID'), value: costo.id },
+    {
+      standardHeader: 'Fecha Actualizacion',
+      aliases: getFieldAliases('costosProductos', 'Fecha Actualizacion'),
+      value: asLiteralText(costo.fechaActualizacion),
+    },
+    {
+      standardHeader: 'Producto ID',
+      aliases: getFieldAliases('costosProductos', 'Producto ID'),
+      value: costo.productoId,
+    },
+    {
+      standardHeader: 'Producto',
+      aliases: getFieldAliases('costosProductos', 'Producto'),
+      value: costo.productoNombre,
+    },
+    {
+      standardHeader: 'Piezas Por Lote',
+      aliases: getFieldAliases('costosProductos', 'Piezas Por Lote'),
+      value: costo.piezasPorLote,
+    },
+    {
+      standardHeader: 'Tiempo Elaboracion Min',
+      aliases: getFieldAliases('costosProductos', 'Tiempo Elaboracion Min'),
+      value: costo.tiempoElaboracionMin,
+    },
+    {
+      standardHeader: 'Costo Materiales',
+      aliases: getFieldAliases('costosProductos', 'Costo Materiales'),
+      value: costo.costoMateriales,
+    },
+    {
+      standardHeader: 'Costo Gas',
+      aliases: getFieldAliases('costosProductos', 'Costo Gas'),
+      value: costo.costoGas,
+    },
+    {
+      standardHeader: 'Costo Mano Obra',
+      aliases: getFieldAliases('costosProductos', 'Costo Mano Obra'),
+      value: costo.costoManoObra,
+    },
+    {
+      standardHeader: 'Otros Costos',
+      aliases: getFieldAliases('costosProductos', 'Otros Costos'),
+      value: costo.otrosCostos,
+    },
+    {
+      standardHeader: 'Costo Total Lote',
+      aliases: getFieldAliases('costosProductos', 'Costo Total Lote'),
+      value: costo.costoTotalLote,
+    },
+    {
+      standardHeader: 'Costo Unitario',
+      aliases: getFieldAliases('costosProductos', 'Costo Unitario'),
+      value: costo.costoUnitario,
+    },
+    {
+      standardHeader: 'Materiales JSON',
+      aliases: getFieldAliases('costosProductos', 'Materiales JSON'),
+      value: JSON.stringify(costo.materiales || []),
+    },
+    {
+      standardHeader: 'Gas Config JSON',
+      aliases: getFieldAliases('costosProductos', 'Gas Config JSON'),
+      value: JSON.stringify(costo.gasConfig || {}),
+    },
+    {
+      standardHeader: 'Mano Obra Config JSON',
+      aliases: getFieldAliases('costosProductos', 'Mano Obra Config JSON'),
+      value: JSON.stringify(costo.manoObraConfig || {}),
+    },
+    {
+      standardHeader: 'Notas',
+      aliases: getFieldAliases('costosProductos', 'Notas'),
+      value: costo.notas || '',
     },
   ]);
 }

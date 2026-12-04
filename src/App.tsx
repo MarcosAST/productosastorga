@@ -24,6 +24,7 @@ import {
   CheckCircle2,
   Truck,
   Sparkles,
+  Calculator,
 } from 'lucide-react';
 import {
   AppModule,
@@ -31,6 +32,7 @@ import {
   Cliente,
   ConceptoGasto,
   ConceptoIngreso,
+  CostoProducto,
   DriveSpreadsheetFile,
   Egreso,
   FinanzaMensual,
@@ -59,6 +61,7 @@ import {
 import {
   adjustProductosInventarioByDelta,
   appendCliente,
+  appendCostoProducto,
   appendEgreso,
   appendIngresoOtro,
   appendJornadaAndAssignTickets,
@@ -83,6 +86,7 @@ import {
   loadAppConfigFromSheet,
   repairSpreadsheetStructure,
   updateClienteRow,
+  updateCostoProductoRow,
   updateEgresoRow,
   updateIngresoOtroRow,
   updateJornadaRow,
@@ -156,6 +160,7 @@ import { CatalogoEstadisticasView } from './modules/CatalogoEstadisticasView';
 import { IngresosRutasView } from './modules/IngresosRutasView';
 import { EgresosView } from './modules/EgresosView';
 import { FinanzasView } from './modules/FinanzasView';
+import { CostosView } from './modules/CostosView';
 import { ReportesGraficasView } from './modules/ReportesGraficasView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAUpdate } from './hooks/usePWAUpdate';
@@ -176,6 +181,7 @@ const EMPTY_DATASET: BusinessDataset = {
   conceptosGasto: [],
   sueldos: [],
   finanzasMensuales: [],
+  costosProductos: [],
 };
 
 const NAV_ITEMS: {
@@ -193,6 +199,7 @@ const NAV_ITEMS: {
   { id: 'ingresos', label: 'Ingresos y otros', shortLabel: 'Ingresos', icon: TrendingUp },
   { id: 'egresos', label: 'Egresos y gastos', shortLabel: 'Egresos', icon: Receipt },
   { id: 'finanzas', label: 'Finanzas y sueldos', shortLabel: 'Finanzas', icon: Wallet },
+  { id: 'costos', label: 'Costos por producto', shortLabel: 'Costos', icon: Calculator },
   { id: 'reportes', label: 'Reportes y gráficas', shortLabel: 'Reportes', icon: BarChart3 },
 ];
 
@@ -283,6 +290,7 @@ export default function App() {
         movimientosInventario: parsed.movimientosInventario || [],
         otrosIngresos: parsed.otrosIngresos || [],
         conceptosIngreso: parsed.conceptosIngreso || [],
+        costosProductos: parsed.costosProductos || [],
       };
     } catch {
       return EMPTY_DATASET;
@@ -698,6 +706,7 @@ export default function App() {
         dataset.rutas.length > 0 ||
         dataset.tickets.length > 0 ||
         (dataset.otrosIngresos || []).length > 0 ||
+        (dataset.costosProductos || []).length > 0 ||
         dataset.egresos.length > 0 ||
         dataset.sueldos.length > 0);
 
@@ -706,14 +715,14 @@ export default function App() {
         ? 'Crear documento mejorado y migrar datos'
         : 'Crear nuevo documento mejorado en Google Sheets',
       description: hasSeedData
-        ? `Se creará "${cleanTitle}" con 14 pestañas organizadas (incluyendo Resumen_General, Kardex de Inventario, Cobranza y Configuracion) y se copiarán todos tus registros actuales.`
-        : `Se creará "${cleanTitle}" en tu cuenta de Google con 14 pestañas formateadas por color, filtros y la hoja Resumen_General con fórmulas automáticas.`,
+        ? `Se creará "${cleanTitle}" con 15 pestañas organizadas (incluyendo Resumen_General, Kardex de Inventario, Cobranza, CostosProductos y Configuracion) y se copiarán todos tus registros actuales.`
+        : `Se creará "${cleanTitle}" en tu cuenta de Google con 15 pestañas formateadas por color, filtros y la hoja Resumen_General con fórmulas automáticas.`,
       sheetTab: 'Nuevo archivo en Google Sheets',
       details: [
         { label: 'Nombre del documento', value: cleanTitle },
         {
           label: 'Estructura',
-          value: '14 hojas (Resumen_General + 13 hojas de datos)',
+          value: '15 hojas (Resumen_General + 14 hojas de datos)',
         },
         {
           label: 'Datos iniciales',
@@ -788,7 +797,7 @@ export default function App() {
           : [
               {
                 label: 'Alcance',
-                value: 'Las 13 hojas de datos + Resumen_General',
+                value: 'Las 14 hojas de datos + Resumen_General',
               },
             ],
       confirmLabel: 'Revisar y ajustar hojas',
@@ -1316,6 +1325,28 @@ export default function App() {
           const finTab = requireTab('finanzasMensuales');
           await upsertFinanzaMensual(token, spreadsheetId, finTab, action.closedRecord);
           await upsertFinanzaMensual(token, spreadsheetId, finTab, action.nextMonthRecord);
+        } else if (action.type === 'create_costo_producto') {
+          const costosTab = await ensureTabDuringSync('costosProductos');
+          await appendCostoProducto(token, spreadsheetId, costosTab, action.draft);
+        } else if (action.type === 'update_costo_producto') {
+          if (action.costo.rowNumber && action.costo.rowNumber >= 2) {
+            const costosTab = await ensureTabDuringSync('costosProductos');
+            await updateCostoProductoRow(token, spreadsheetId, costosTab, action.costo);
+          }
+        } else if (action.type === 'delete_costo_producto') {
+          if (action.rowNumber && action.rowNumber >= 2) {
+            await deleteSheetRow(
+              token,
+              spreadsheetId,
+              requireTab('costosProductos'),
+              action.rowNumber
+            );
+            remaining = remaining.map((a) =>
+              a.type === 'delete_costo_producto' && a.rowNumber && a.rowNumber > action.rowNumber!
+                ? { ...a, rowNumber: a.rowNumber - 1 }
+                : a
+            );
+          }
         }
 
         remaining = remaining.slice(1);
@@ -2463,6 +2494,126 @@ export default function App() {
     const tab = requireTab('finanzasMensuales');
     await upsertFinanzaMensual(token, spreadsheetId, tab, closedRecord);
     await upsertFinanzaMensual(token, spreadsheetId, tab, nextMonthRecord);
+    await syncSpreadsheetData(spreadsheetId, tabMapping);
+  };
+
+  const handleSaveCostoProducto = async (draft: Omit<CostoProducto, 'id'>) => {
+    if (shouldSaveOffline()) {
+      const tempId = `CST-OFF-${Date.now().toString().slice(-6)}`;
+      const localCosto: CostoProducto = { ...draft, id: tempId, rowNumber: -1 };
+      enqueueOfflineMutation(
+        {
+          qid: `q-${Date.now()}`,
+          createdAt: new Date().toISOString(),
+          summary: `Costeo: ${draft.productoNombre}`,
+          type: 'create_costo_producto',
+          tempId,
+          draft,
+        },
+        {
+          ...dataset,
+          costosProductos: [...(dataset.costosProductos || []), localCosto],
+        }
+      );
+      return;
+    }
+    const token = getAccessToken()!;
+    let nextMapping = tabMapping;
+    let costosTab = tabMapping.costosProductos;
+    if (!costosTab) {
+      const added = await initializeMissingTabs(token, spreadsheetId, ['costosProductos']);
+      costosTab = added.costosProductos || DEFAULT_TAB_NAMES.costosProductos;
+      nextMapping = { ...nextMapping, costosProductos: costosTab };
+      setTabMapping(nextMapping);
+      persistSheetConfig(spreadsheetId, spreadsheetTitle, nextMapping);
+    }
+    await appendCostoProducto(token, spreadsheetId, costosTab, draft);
+    await syncSpreadsheetData(spreadsheetId, nextMapping);
+  };
+
+  const handleUpdateCostoProducto = async (costo: CostoProducto) => {
+    const nextCostos = (dataset.costosProductos || []).map((c) =>
+      c.id === costo.id ? costo : c
+    );
+    if (shouldSaveOffline() || costo.rowNumber === -1) {
+      const nextData = { ...dataset, costosProductos: nextCostos };
+      if (costo.rowNumber === -1) {
+        const nextQueue = offlineQueue.map((a) =>
+          a.type === 'create_costo_producto' && a.tempId === costo.id
+            ? {
+                ...a,
+                draft: {
+                  fechaActualizacion: costo.fechaActualizacion,
+                  productoId: costo.productoId,
+                  productoNombre: costo.productoNombre,
+                  piezasPorLote: costo.piezasPorLote,
+                  tiempoElaboracionMin: costo.tiempoElaboracionMin,
+                  materiales: costo.materiales,
+                  costoMateriales: costo.costoMateriales,
+                  gasConfig: costo.gasConfig,
+                  costoGas: costo.costoGas,
+                  manoObraConfig: costo.manoObraConfig,
+                  costoManoObra: costo.costoManoObra,
+                  otrosCostos: costo.otrosCostos,
+                  costoTotalLote: costo.costoTotalLote,
+                  costoUnitario: costo.costoUnitario,
+                  notas: costo.notas,
+                },
+              }
+            : a
+        );
+        setDataset(nextData);
+        persistDatasetCache(nextData);
+        updateOfflineQueueState(nextQueue);
+      } else {
+        enqueueOfflineMutation(
+          {
+            qid: `q-${Date.now()}`,
+            createdAt: new Date().toISOString(),
+            summary: `Editar costeo: ${costo.productoNombre}`,
+            type: 'update_costo_producto',
+            costo,
+          },
+          nextData
+        );
+      }
+      return;
+    }
+    const token = getAccessToken()!;
+    const tab = requireTab('costosProductos');
+    await updateCostoProductoRow(token, spreadsheetId, tab, costo);
+    await syncSpreadsheetData(spreadsheetId, tabMapping);
+  };
+
+  const handleDeleteCostoProducto = async (costo: CostoProducto) => {
+    if (shouldSaveOffline() || costo.rowNumber === -1) {
+      const nextCostos = (dataset.costosProductos || []).filter((c) => c.id !== costo.id);
+      if (costo.rowNumber === -1) {
+        const nextQueue = offlineQueue.filter(
+          (a) => !(a.type === 'create_costo_producto' && a.tempId === costo.id)
+        );
+        setDataset({ ...dataset, costosProductos: nextCostos });
+        persistDatasetCache({ ...dataset, costosProductos: nextCostos });
+        updateOfflineQueueState(nextQueue);
+      } else {
+        enqueueOfflineMutation(
+          {
+            qid: `q-${Date.now()}`,
+            createdAt: new Date().toISOString(),
+            summary: `Eliminar costeo: ${costo.productoNombre}`,
+            type: 'delete_costo_producto',
+            id: costo.id,
+            rowNumber: costo.rowNumber,
+          },
+          { ...dataset, costosProductos: nextCostos }
+        );
+      }
+      return;
+    }
+    const token = getAccessToken()!;
+    if (!costo.rowNumber) throw new Error('No se encontró la fila del costeo en la hoja.');
+    const tab = requireTab('costosProductos');
+    await deleteSheetRow(token, spreadsheetId, tab, costo.rowNumber);
     await syncSpreadsheetData(spreadsheetId, tabMapping);
   };
 
@@ -4029,6 +4180,21 @@ export default function App() {
             />
           )}
 
+          {activeModule === 'costos' && (
+            <CostosView
+              dataset={dataset}
+              costosTabName={
+                tabMapping.costosProductos || DEFAULT_TAB_NAMES.costosProductos
+              }
+              productosTabName={tabMapping.productos || DEFAULT_TAB_NAMES.productos}
+              onRequestMutation={setPendingMutation}
+              onSaveCostoProducto={handleSaveCostoProducto}
+              onUpdateCostoProducto={handleUpdateCostoProducto}
+              onDeleteCostoProducto={handleDeleteCostoProducto}
+              onUpdateProducto={handleUpdateProducto}
+            />
+          )}
+
           {activeModule === 'reportes' && (
             <ReportesGraficasView
               dataset={dataset}
@@ -4300,6 +4466,7 @@ export default function App() {
           dataset.rutas.length > 0 ||
           dataset.tickets.length > 0 ||
           (dataset.otrosIngresos || []).length > 0 ||
+          (dataset.costosProductos || []).length > 0 ||
           dataset.egresos.length > 0 ||
           dataset.sueldos.length > 0
         }

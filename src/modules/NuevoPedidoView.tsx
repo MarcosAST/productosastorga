@@ -24,6 +24,10 @@ import {
   Undo2,
   RefreshCw,
   Percent,
+  History,
+  ChevronDown,
+  ChevronUp,
+  Copy,
 } from 'lucide-react';
 import {
   BusinessDataset,
@@ -157,12 +161,15 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
   const [showExtraPicker, setShowExtraPicker] = useState(false);
   const [extraSearch, setExtraSearch] = useState('');
   const [showFullCatalogOverride, setShowFullCatalogOverride] = useState(false);
+  const [showClientRecentTickets, setShowClientRecentTickets] = useState(true);
+  const [showAllClientTickets, setShowAllClientTickets] = useState(false);
 
   useEffect(() => {
     setExtraProductIds([]);
     setShowExtraPicker(false);
     setExtraSearch('');
     setShowFullCatalogOverride(false);
+    setShowAllClientTickets(false);
   }, [selectedClienteId]);
 
   useEffect(() => {
@@ -289,6 +296,27 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
   const activeProducts = useMemo(
     () => dataset.productos.filter((p) => p.activo),
     [dataset.productos]
+  );
+
+  const clientRecentTickets = useMemo(() => {
+    if (!activeClient) return [];
+    const normClientName = normalizeText(activeClient.nombre);
+    return dataset.tickets
+      .filter(
+        (t) =>
+          (activeClient.id && t.clienteId === activeClient.id) ||
+          normalizeText(t.clienteNombre) === normClientName
+      )
+      .sort((a, b) => b.fecha.localeCompare(a.fecha) || b.folio.localeCompare(a.folio));
+  }, [activeClient, dataset.tickets]);
+
+  const clientPendingDebt = useMemo(
+    () =>
+      clientRecentTickets.reduce(
+        (sum, t) => sum + getTicketPaymentSummary(t).saldoPendiente,
+        0
+      ),
+    [clientRecentTickets]
   );
 
   // Habitual/remembered product IDs for activeClient (localStorage memory + historical tickets)
@@ -570,6 +598,44 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
         }
       }
     }
+  };
+
+  const handleRepeatClientTicket = (ticket: Ticket) => {
+    const nextCart: Record<string, number> = {};
+    const nextPrices: Record<string, string> = {};
+    const addedExtraIds: string[] = [];
+
+    for (const item of ticket.items || []) {
+      const itemTipo = getTicketItemTipo(item);
+      if (itemTipo !== 'Venta' || item.cantidad <= 0) continue;
+      const matchedProd =
+        activeProducts.find((p) => item.productoId && p.id === item.productoId) ||
+        activeProducts.find(
+          (p) => normalizeText(p.nombre) === normalizeText(item.productoNombre)
+        );
+      if (!matchedProd) continue;
+
+      nextCart[matchedProd.id] = (nextCart[matchedProd.id] || 0) + item.cantidad;
+      addedExtraIds.push(matchedProd.id);
+
+      const catalogPrice =
+        ticket.tipoVenta === 'Mayoreo'
+          ? matchedProd.precioMayoreo
+          : matchedProd.precioMenudeo;
+      if (
+        Number.isFinite(item.precioUnitario) &&
+        item.precioUnitario >= 0 &&
+        Math.abs(item.precioUnitario - catalogPrice) > 0.009
+      ) {
+        nextPrices[matchedProd.id] = String(item.precioUnitario);
+      }
+    }
+
+    setTipoVenta(ticket.tipoVenta);
+    setCart(nextCart);
+    setCustomPrices(nextPrices);
+    setAdjustmentLines([]);
+    setExtraProductIds((prev) => Array.from(new Set([...prev, ...addedExtraIds])));
   };
 
   const handleSubmitTicket = () => {
@@ -1274,6 +1340,133 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
           </div>
         </div>
 
+        {/* Client recent tickets panel */}
+        {activeClient && (
+          <div className="pt-3 border-t border-[#EFECE6] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowClientRecentTickets((v) => !v)}
+                className="inline-flex items-center gap-2 text-left text-xs font-bold text-[#1F1A17] hover:text-[var(--theme-primary)]"
+              >
+                <History className="w-4 h-4 text-[var(--theme-primary)] shrink-0" />
+                <span>
+                  Últimos tickets de {activeClient.nombre} ({clientRecentTickets.length})
+                </span>
+                {clientPendingDebt > 0.01 && (
+                  <span className="text-red-700 font-semibold tabular-nums">
+                    · Debe {formatCurrency(clientPendingDebt)}
+                  </span>
+                )}
+                {showClientRecentTickets ? (
+                  <ChevronUp className="w-4 h-4 text-[#6E6259]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[#6E6259]" />
+                )}
+              </button>
+
+              {clientRecentTickets.length > 5 && showClientRecentTickets && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllClientTickets((v) => !v)}
+                  className="text-xs font-semibold text-[var(--theme-primary)] hover:underline"
+                >
+                  {showAllClientTickets
+                    ? 'Ver solo últimos 5'
+                    : `Ver todos (${clientRecentTickets.length})`}
+                </button>
+              )}
+            </div>
+
+            {showClientRecentTickets &&
+              (clientRecentTickets.length === 0 ? (
+                <p className="text-xs text-[#6E6259]">
+                  Este cliente aún no tiene tickets registrados en el historial.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#EFECE6] rounded-xl border border-[#E7E3DC] bg-[#FAF8F5] overflow-hidden">
+                  {(showAllClientTickets
+                    ? clientRecentTickets
+                    : clientRecentTickets.slice(0, 5)
+                  ).map((t) => {
+                    const pay = getTicketPaymentSummary(t);
+                    const itemsPreview =
+                      t.items && t.items.length > 0
+                        ? t.items
+                            .slice(0, 3)
+                            .map((it) => `${it.cantidad}x ${it.productoNombre}`)
+                            .join(', ') +
+                          (t.items.length > 3 ? ` +${t.items.length - 3} más` : '')
+                        : t.detalleTexto || 'Sin detalle';
+                    return (
+                      <div
+                        key={t.folio}
+                        className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-mono font-bold text-[#1F1A17]">
+                              {t.folio}
+                            </span>
+                            <span className="text-[#6E6259]">·</span>
+                            <span className="text-[#6E6259]">{formatDateShort(t.fecha)}</span>
+                            <span className="text-[#6E6259]">·</span>
+                            <span className="font-semibold text-[#1F1A17] tabular-nums">
+                              {formatNumber(t.totalPiezas)} pzas
+                            </span>
+                            <span className="text-[#6E6259]">·</span>
+                            <span className="font-bold text-[var(--theme-primary)] tabular-nums">
+                              {formatCurrency(t.totalImporte)}
+                            </span>
+                            <span className="text-[#6E6259]">·</span>
+                            <span
+                              className={`font-semibold ${
+                                pay.estadoPago === 'Pagado'
+                                  ? 'text-emerald-700'
+                                  : pay.estadoPago === 'Parcial'
+                                  ? 'text-amber-700'
+                                  : 'text-red-700'
+                              }`}
+                            >
+                              {pay.estadoPago === 'Pagado'
+                                ? 'Pagado'
+                                : pay.estadoPago === 'Parcial'
+                                ? `Parcial · Debe ${formatCurrency(pay.saldoPendiente)}`
+                                : `Pendiente · ${formatCurrency(pay.saldoPendiente)}`}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#6E6259] truncate">
+                            {itemsPreview}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                          <button
+                            type="button"
+                            onClick={() => handleRepeatClientTicket(t)}
+                            title="Cargar productos de este ticket en el carrito"
+                            className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-[11px] font-semibold text-[#1F1A17] hover:bg-[var(--theme-tint)]"
+                          >
+                            <Copy className="w-3 h-3 text-[var(--theme-accent)]" />
+                            <span>Repetir</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onViewTicket(t, false)}
+                            className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-[11px] font-semibold text-[var(--theme-primary)] hover:bg-[var(--theme-tint)]"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Ver</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+          </div>
+        )}
+
         {/* Inline new route creation */}
         {showNewRouteForm && (
           <form
@@ -1570,13 +1763,23 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                    <div className="flex items-center gap-1 shrink-0 self-end sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() => updateQty(prod, -5)}
+                        disabled={qty === 0}
+                        aria-label={`Restar 5 de ${prod.nombre}`}
+                        title="Restar 5 piezas"
+                        className="h-10 min-w-[38px] px-2 flex items-center justify-center rounded-xl border border-[#D8D1C7] bg-white text-xs font-bold text-[#6E6259] disabled:opacity-35 hover:bg-[#FAF8F5] tabular-nums"
+                      >
+                        -5
+                      </button>
                       <button
                         type="button"
                         onClick={() => updateQty(prod, -1)}
                         disabled={qty === 0}
-                        aria-label={`Restar ${prod.nombre}`}
-                        className="h-11 w-11 flex items-center justify-center rounded-xl border border-[#D8D1C7] bg-white text-[var(--theme-primary)] disabled:opacity-35 hover:bg-[#FAF8F5]"
+                        aria-label={`Restar 1 de ${prod.nombre}`}
+                        className="h-10 w-10 flex items-center justify-center rounded-xl border border-[#D8D1C7] bg-white text-[var(--theme-primary)] disabled:opacity-35 hover:bg-[#FAF8F5]"
                       >
                         <Minus className="w-4 h-4" />
                       </button>
@@ -1588,15 +1791,24 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                         placeholder="0"
                         onChange={(e) => setExactQty(prod.id, e.target.value)}
                         aria-label={`Cantidad de ${prod.nombre}`}
-                        className="w-14 h-11 rounded-xl border border-[#D8D1C7] bg-white text-center text-sm font-bold text-[#1F1A17] tabular-nums focus:outline-none focus:border-[var(--theme-primary)]"
+                        className="w-12 sm:w-14 h-10 rounded-xl border border-[#D8D1C7] bg-white text-center text-sm font-bold text-[#1F1A17] tabular-nums focus:outline-none focus:border-[var(--theme-primary)]"
                       />
                       <button
                         type="button"
                         onClick={() => updateQty(prod, 1)}
-                        aria-label={`Agregar ${prod.nombre}`}
-                        className="h-11 w-11 flex items-center justify-center rounded-xl bg-[var(--theme-primary)] text-white hover:bg-[var(--theme-primary-hover)]"
+                        aria-label={`Agregar 1 de ${prod.nombre}`}
+                        className="h-10 w-10 flex items-center justify-center rounded-xl bg-[var(--theme-primary)] text-white hover:bg-[var(--theme-primary-hover)]"
                       >
                         <Plus className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateQty(prod, 5)}
+                        aria-label={`Agregar 5 de ${prod.nombre}`}
+                        title="Agregar 5 piezas"
+                        className="h-10 min-w-[40px] px-2.5 flex items-center justify-center rounded-xl bg-[var(--theme-accent)] text-white text-xs font-bold hover:opacity-90 tabular-nums"
+                      >
+                        +5
                       </button>
                     </div>
                   </div>

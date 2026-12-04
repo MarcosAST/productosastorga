@@ -225,6 +225,53 @@ export interface FinanzaMensual {
   rowNumber?: number;
 }
 
+export interface CostoMaterialItem {
+  id: string;
+  nombre: string;
+  cantidad?: string;
+  costo: number;
+}
+
+export interface CostoGasConfig {
+  modo: 'tanque' | 'tarifa_hora';
+  precioTanque: number;
+  capacidadTanque: number;
+  unidadTanque: 'kg' | 'L';
+  rendimientoHorasTanque: number;
+  tiempoGasMinutos: number;
+  tarifaHoraGas: number;
+  costoGasCalculado: number;
+}
+
+export interface CostoManoObraConfig {
+  trabajadores: number;
+  modoTarifa: 'hora' | 'dia' | 'fijo';
+  tarifaValor: number;
+  horasPorDia: number;
+  tiempoMinutos: number;
+  costoManoObraCalculado: number;
+}
+
+export interface CostoProducto {
+  id: string;
+  fechaActualizacion: string;
+  productoId: string;
+  productoNombre: string;
+  piezasPorLote: number;
+  tiempoElaboracionMin: number;
+  materiales: CostoMaterialItem[];
+  costoMateriales: number;
+  gasConfig: CostoGasConfig;
+  costoGas: number;
+  manoObraConfig: CostoManoObraConfig;
+  costoManoObra: number;
+  otrosCostos: number;
+  costoTotalLote: number;
+  costoUnitario: number;
+  notas: string;
+  rowNumber?: number;
+}
+
 export type LogicalTabKey =
   | 'productos'
   | 'clientes'
@@ -238,6 +285,7 @@ export type LogicalTabKey =
   | 'conceptosGasto'
   | 'sueldos'
   | 'finanzasMensuales'
+  | 'costosProductos'
   | 'configuracion';
 
 export type SheetTabMapping = Record<LogicalTabKey, string>;
@@ -255,6 +303,7 @@ export interface BusinessDataset {
   conceptosGasto: ConceptoGasto[];
   sueldos: Sueldo[];
   finanzasMensuales: FinanzaMensual[];
+  costosProductos: CostoProducto[];
 }
 
 export interface DriveSpreadsheetFile {
@@ -273,4 +322,5 @@ export type AppModule =
   | 'ingresos'
   | 'egresos'
   | 'finanzas'
+  | 'costos'
   | 'reportes';

@@ -53,6 +53,7 @@ const TAB_LABELS: Record<LogicalTabKey, string> = {
   conceptosGasto: 'Conceptos de Gasto',
   sueldos: 'Sueldos',
   finanzasMensuales: 'Finanzas y Fondo Base',
+  costosProductos: 'Costos por Producto',
   configuracion: 'Configuración y Respaldo',
 };
 
@@ -158,7 +159,7 @@ export const SheetSetupModal: React.FC<SheetSetupModalProps> = ({
                 Crear nuevo documento mejorado en Google Sheets
               </h3>
               <p className="text-xs text-[#6E6259] mt-0.5 leading-relaxed">
-                Genera un libro nuevo con <strong>14 pestañas organizadas por color</strong> (incluyendo Kardex, Cobranza y Respaldo de Configuración), hoja de <strong>Resumen_General con fórmulas automáticas</strong>, filtros, encabezados fijos y formato de moneda ($).
+                Genera un libro nuevo con <strong>15 pestañas organizadas por color</strong> (incluyendo Kardex, Cobranza, Costos por Producto y Respaldo de Configuración), hoja de <strong>Resumen_General con fórmulas automáticas</strong>, filtros, encabezados fijos y formato de moneda ($).
               </p>
             </div>
 

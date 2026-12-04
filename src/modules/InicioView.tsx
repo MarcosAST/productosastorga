@@ -13,6 +13,7 @@ import {
   Palette,
   Truck,
   AlertTriangle,
+  Calculator,
 } from 'lucide-react';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { AppModule, BusinessDataset } from '../types/business';
@@ -106,6 +107,13 @@ const MENU_ITEMS: {
     title: 'Finanzas y sueldos',
     description: 'Utilidad preliminar, sueldos, fondo base y cierre mensual',
     icon: Wallet,
+    accent: 'bg-[#FAF6F0] text-[#4A2511]',
+  },
+  {
+    id: 'costos',
+    title: 'Costos por producto',
+    description: 'Calcula materiales, gas, tiempo de elaboración y mano de obra',
+    icon: Calculator,
     accent: 'bg-[#FAF6F0] text-[#4A2511]',
   },
   {
