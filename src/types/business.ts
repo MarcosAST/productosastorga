@@ -77,6 +77,7 @@ export interface Ticket {
   montoPagado?: number;
   saldoPendiente?: number;
   abonos?: TicketAbono[];
+  mostrarClienteEnTicket?: boolean;
   rowNumber?: number;
 }
 

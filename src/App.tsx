@@ -2664,6 +2664,9 @@ export default function App() {
                   ? { saldoPendiente: ticket.saldoPendiente }
                   : {}),
                 ...(ticket.abonos !== undefined ? { abonos: ticket.abonos } : {}),
+                ...(ticket.mostrarClienteEnTicket !== undefined
+                  ? { mostrarClienteEnTicket: ticket.mostrarClienteEnTicket }
+                  : {}),
               },
             };
           }

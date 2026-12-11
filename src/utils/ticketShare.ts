@@ -72,7 +72,9 @@ export function buildWhatsAppTicketMessage(ticket: Ticket): string {
     '',
     `Comprobante de pedido *${ticket.folio}*`,
     `Fecha: ${formatDateShort(ticket.fecha)}`,
-    `Cliente: ${ticket.clienteNombre}`,
+    ...(ticket.mostrarClienteEnTicket !== false
+      ? [`Cliente: ${ticket.clienteNombre}`]
+      : []),
     `Ruta: ${ticket.ruta}`,
     '',
     '*Productos:*',
@@ -348,11 +350,12 @@ export async function renderTicketReceiptBlob(
     (summary.devolucionesMonto > 0 ? 22 : 0) +
     (summary.descuentoMonto > 0 ? 22 : 0) +
     (summary.piezasCortesia > 0 || summary.piezasCambio > 0 ? 18 : 0);
+  const showClientOnTicket = ticket.mostrarClienteEnTicket !== false;
   const paymentExtraHeight = payment.saldoPendiente > 0 ? 54 : 0;
   const totalHeight =
     46 + // top margin
     headerBlockHeight + // horizontal logo + brand info
-    140 + // metadata block
+    (showClientOnTicket ? 140 : 118) + // metadata block
     40 + // items header
     Math.max(40, itemsHeight) +
     adjustmentsExtraHeight +
@@ -463,7 +466,7 @@ export async function renderTicketReceiptBlob(
 
   const metaRows: [string, string][] = [
     ['Fecha:', formatDateShort(ticket.fecha)],
-    ['Cliente:', ticket.clienteNombre],
+    ...(showClientOnTicket ? [['Cliente:', ticket.clienteNombre] as [string, string]] : []),
     ['Ruta:', ticket.ruta],
   ];
   for (const [label, value] of metaRows) {

@@ -17,6 +17,8 @@ import {
   CheckCircle2,
   Clock,
   DollarSign,
+  Bluetooth,
+  Loader2,
 } from 'lucide-react';
 import {
   BusinessDataset,
@@ -52,6 +54,12 @@ import {
   resolveLogoDataUrl,
   shareTicketReceiptPng,
 } from '../utils/ticketShare';
+import {
+  disconnectBluetoothPrinter,
+  getConnectedBluetoothPrinterName,
+  printTicketBluetooth,
+  subscribeBluetoothPrinterState,
+} from '../utils/bluetoothPrinter';
 import { DEFAULT_LOGO_PATH } from '../utils/themeManager';
 import { PendingMutation } from './ConfirmMutationModal';
 
@@ -88,6 +96,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const [ruta, setRuta] = useState('');
   const [clienteId, setClienteId] = useState('');
   const [clienteNombre, setClienteNombre] = useState('');
+  const [mostrarClienteEnTicket, setMostrarClienteEnTicket] = useState(true);
   const [tipoVenta, setTipoVenta] = useState<TipoVenta>('Mayoreo');
   const [jornadaId, setJornadaId] = useState('');
   const [items, setItems] = useState<TicketItem[]>([]);
@@ -110,12 +119,21 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const [abonoFecha, setAbonoFecha] = useState(getTodayISO());
   const [abonoNotas, setAbonoNotas] = useState('');
 
-  // Receipt sharing feedback
+  // Receipt sharing & Bluetooth printing feedback
   const [shareFeedback, setShareFeedback] = useState('');
+  const [shareFeedbackType, setShareFeedbackType] = useState<'ok' | 'err'>('ok');
   const [isGeneratingPng, setIsGeneratingPng] = useState(false);
+  const [isPrintingBt, setIsPrintingBt] = useState(false);
+  const [btPrinterName, setBtPrinterName] = useState<string | null>(() =>
+    getConnectedBluetoothPrinterName()
+  );
   const [resolvedLogoSrc, setResolvedLogoSrc] = useState<string>(
     logoUrl || DEFAULT_LOGO_PATH
   );
+
+  useEffect(() => {
+    return subscribeBluetoothPrinterState(setBtPrinterName);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -137,6 +155,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setRuta(ticket.ruta);
     setClienteId(ticket.clienteId);
     setClienteNombre(ticket.clienteNombre);
+    setMostrarClienteEnTicket(ticket.mostrarClienteEnTicket !== false);
     setTipoVenta(ticket.tipoVenta);
     setJornadaId(ticket.jornadaId || '');
     setItems(ticket.items.map((it) => ({ ...it })));
@@ -159,6 +178,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setAbonoFecha(getTodayISO());
     setAbonoNotas('');
     setShareFeedback('');
+    setShareFeedbackType('ok');
   }, [ticket, initialEditMode]);
 
   const routeClients = useMemo(() => {
@@ -231,8 +251,10 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setShareFeedback('');
     try {
       await downloadTicketReceiptPng(ticket, logoUrl);
+      setShareFeedbackType('ok');
       setShareFeedback('Comprobante PNG descargado.');
     } catch (err: any) {
+      setShareFeedbackType('err');
       setShareFeedback(err?.message || 'No se pudo generar la imagen.');
     } finally {
       setIsGeneratingPng(false);
@@ -244,15 +266,38 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setShareFeedback('');
     try {
       const mode = await shareTicketReceiptPng(ticket, logoUrl);
+      setShareFeedbackType('ok');
       setShareFeedback(
         mode === 'shared'
           ? 'Comprobante compartido.'
           : 'Comprobante PNG descargado para enviar.'
       );
     } catch (err: any) {
+      setShareFeedbackType('err');
       setShareFeedback(err?.message || 'No se pudo compartir la imagen.');
     } finally {
       setIsGeneratingPng(false);
+    }
+  };
+
+  const handleBluetoothPrint = async (forceSelectDevice = false) => {
+    setIsPrintingBt(true);
+    setShareFeedback('');
+    try {
+      const printerName = await printTicketBluetooth(ticket, logoUrl, {
+        forceSelectDevice,
+      });
+      setShareFeedbackType('ok');
+      setShareFeedback(`Ticket enviado por Bluetooth a ${printerName}.`);
+    } catch (err: any) {
+      setShareFeedbackType('err');
+      if (err?.name === 'NotFoundError' || err?.name === 'AbortError') {
+        setShareFeedback('Selección de impresora Bluetooth cancelada.');
+      } else {
+        setShareFeedback(err?.message || 'No se pudo imprimir por Bluetooth.');
+      }
+    } finally {
+      setIsPrintingBt(false);
     }
   };
 
@@ -504,6 +549,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       ruta: ruta.trim() || ticket.ruta,
       clienteId,
       clienteNombre: clienteNombre.trim() || ticket.clienteNombre,
+      mostrarClienteEnTicket,
       tipoVenta,
       jornadaId,
       totalPiezas: editTotalPiezas,
@@ -626,9 +672,11 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
         <div>
           <strong>Fecha:</strong> {formatDateShort(ticket.fecha)}
         </div>
-        <div>
-          <strong>Cliente:</strong> {ticket.clienteNombre}
-        </div>
+        {ticket.mostrarClienteEnTicket !== false && (
+          <div>
+            <strong>Cliente:</strong> {ticket.clienteNombre}
+          </div>
+        )}
         <div>
           <strong>Ruta:</strong> {ticket.ruta}
         </div>
@@ -766,9 +814,11 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       </div>
 
       <div style={{ marginBottom: 12, fontSize: 12 }}>
-        <div>
-          <strong>Cliente:</strong> {ticket.clienteNombre}
-        </div>
+        {ticket.mostrarClienteEnTicket !== false && (
+          <div>
+            <strong>Cliente:</strong> {ticket.clienteNombre}
+          </div>
+        )}
         <div>
           <strong>Ruta:</strong> {ticket.ruta}
         </div>
@@ -952,9 +1002,18 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                       <p className="text-[11px] text-[#6E6259]">
                         IG: {BUSINESS_BRANDING.instagram} · Cel/WA: {BUSINESS_BRANDING.phone}
                       </p>
-                      <p className="text-xs text-[#6E6259] mt-1">
-                        Cliente: <strong className="text-[#1F1A17]">{ticket.clienteNombre}</strong> · Ruta: {ticket.ruta}
-                      </p>
+                      {ticket.mostrarClienteEnTicket !== false ? (
+                        <p className="text-xs text-[#6E6259] mt-1">
+                          Cliente: <strong className="text-[#1F1A17]">{ticket.clienteNombre}</strong> · Ruta: {ticket.ruta}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-[#6E6259] mt-1">
+                          Ruta: <strong className="text-[#1F1A17]">{ticket.ruta}</strong> ·{' '}
+                          <span className="text-[11px] text-[#8C7E73]">
+                            Nombre de cliente oculto en ticket
+                          </span>
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="text-left sm:text-right">
@@ -1301,9 +1360,56 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                       <Printer className="w-4 h-4 text-[var(--theme-accent)]" />
                       <span>Térmica 58mm</span>
                     </button>
+                    <button
+                      type="button"
+                      disabled={isPrintingBt}
+                      onClick={() => void handleBluetoothPrint(false)}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[var(--theme-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--theme-primary-hover)] disabled:opacity-50"
+                    >
+                      {isPrintingBt ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Bluetooth className="w-4 h-4" />
+                      )}
+                      <span>
+                        {isPrintingBt
+                          ? 'Imprimiendo...'
+                          : btPrinterName
+                          ? `Bluetooth (${btPrinterName})`
+                          : 'Bluetooth 58mm'}
+                      </span>
+                    </button>
                   </div>
+                  {btPrinterName && (
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#6E6259]">
+                      <span>
+                        Impresora conectada: <strong className="text-[#1F1A17]">{btPrinterName}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isPrintingBt}
+                        onClick={() => void handleBluetoothPrint(true)}
+                        className="font-semibold text-[var(--theme-primary)] hover:underline disabled:opacity-50"
+                      >
+                        Cambiar impresora
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => disconnectBluetoothPrinter()}
+                        className="font-semibold text-red-700 hover:underline"
+                      >
+                        Desconectar
+                      </button>
+                    </div>
+                  )}
                   {shareFeedback && (
-                    <p className="text-xs font-semibold text-emerald-700">{shareFeedback}</p>
+                    <p
+                      className={`text-xs font-semibold ${
+                        shareFeedbackType === 'err' ? 'text-red-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {shareFeedback}
+                    </p>
                   )}
                 </div>
               </div>
@@ -1415,6 +1521,15 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                         </option>
                       ))}
                     </select>
+                    <label className="mt-2 inline-flex items-center gap-2 text-xs font-medium text-[#49403A] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={mostrarClienteEnTicket}
+                        onChange={(e) => setMostrarClienteEnTicket(e.target.checked)}
+                        className="h-4 w-4 rounded accent-[var(--theme-primary)]"
+                      />
+                      <span>Mostrar nombre del cliente en el ticket</span>
+                    </label>
                   </div>
 
                   <div className="sm:col-span-2">
@@ -1785,6 +1900,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                     setRuta(ticket.ruta);
                     setClienteId(ticket.clienteId);
                     setClienteNombre(ticket.clienteNombre);
+                    setMostrarClienteEnTicket(ticket.mostrarClienteEnTicket !== false);
                     setTipoVenta(ticket.tipoVenta);
                     setJornadaId(ticket.jornadaId || '');
                     setItems(ticket.items.map((it) => ({ ...it })));

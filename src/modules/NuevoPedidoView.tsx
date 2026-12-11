@@ -28,6 +28,8 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Bluetooth,
+  Loader2,
 } from 'lucide-react';
 import {
   BusinessDataset,
@@ -64,6 +66,12 @@ import {
   downloadTicketReceiptPng,
   resolveLogoDataUrl,
 } from '../utils/ticketShare';
+import {
+  disconnectBluetoothPrinter,
+  getConnectedBluetoothPrinterName,
+  printTicketBluetooth,
+  subscribeBluetoothPrinterState,
+} from '../utils/bluetoothPrinter';
 import { DEFAULT_LOGO_PATH } from '../utils/themeManager';
 import { PendingMutation } from '../components/ConfirmMutationModal';
 
@@ -129,6 +137,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
   const [fecha, setFecha] = useState(getTodayISO());
   const [selectedRuta, setSelectedRuta] = useState(dataset.rutas[0]?.nombre || '');
   const [selectedClienteId, setSelectedClienteId] = useState('');
+  const [mostrarClienteEnTicket, setMostrarClienteEnTicket] = useState(true);
   const [selectedJornadaId, setSelectedJornadaId] = useState('');
   const [deductGeneralStock, setDeductGeneralStock] = useState(true);
   const [tipoVenta, setTipoVenta] = useState<TipoVenta>('Mayoreo');
@@ -152,6 +161,17 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
   const [metodoPago, setMetodoPago] = useState<MetodoPago>('Efectivo');
   const [abonoInicial, setAbonoInicial] = useState('');
   const [lastSavedTicket, setLastSavedTicket] = useState<Ticket | null>(null);
+  const [btPrinterName, setBtPrinterName] = useState<string | null>(() =>
+    getConnectedBluetoothPrinterName()
+  );
+  const [isPrintingBt, setIsPrintingBt] = useState(false);
+  const [btFeedback, setBtFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(
+    null
+  );
+
+  useEffect(() => {
+    return subscribeBluetoothPrinterState(setBtPrinterName);
+  }, []);
 
   // Per-client remembered products & inline catalog picker
   const [clientProductsMem, setClientProductsMem] = useState<Record<string, string[]>>(() =>
@@ -696,6 +716,10 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
         { label: 'Ruta', value: selectedRuta },
         { label: 'Cliente', value: activeClient.nombre },
         {
+          label: 'Nombre en ticket',
+          value: mostrarClienteEnTicket ? 'Visible' : 'Oculto',
+        },
+        {
           label: 'Jornada',
           value: selectedJornada ? selectedJornada.nombre : 'Sin asignar (venta directa)',
         },
@@ -735,6 +759,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
             ruta: selectedRuta,
             clienteId: activeClient.id,
             clienteNombre: activeClient.nombre,
+            mostrarClienteEnTicket,
             tipoVenta,
             totalPiezas,
             totalImporte,
@@ -781,6 +806,8 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
           });
         }
         setLastSavedTicket(saved);
+        setBtFeedback(null);
+        setMostrarClienteEnTicket(true);
         setCart({});
         setCustomPrices({});
         setAdjustmentLines([]);
@@ -973,12 +1000,23 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                 Ticket {synced.folio} guardado
               </h3>
               <p className="text-sm text-emerald-800 mt-0.5 tabular-nums">
-                {synced.clienteNombre} · {synced.ruta} · {synced.totalPiezas} piezas ·{' '}
+                {synced.clienteNombre}
+                {synced.mostrarClienteEnTicket === false ? ' (oculto en ticket)' : ''} ·{' '}
+                {synced.ruta} · {synced.totalPiezas} piezas ·{' '}
                 <strong>{formatCurrency(synced.totalImporte)}</strong>
                 {synced.saldoPendiente && synced.saldoPendiente > 0
                   ? ` · Saldo pendiente: ${formatCurrency(synced.saldoPendiente)}`
                   : ''}
               </p>
+              {btFeedback && (
+                <p
+                  className={`text-xs font-semibold mt-1.5 ${
+                    btFeedback.type === 'err' ? 'text-red-700' : 'text-emerald-900'
+                  }`}
+                >
+                  {btFeedback.msg}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1030,6 +1068,48 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
               <Printer className="w-4 h-4" />
               <span>Imprimir</span>
             </button>
+            <button
+              type="button"
+              disabled={isPrintingBt}
+              onClick={async () => {
+                setIsPrintingBt(true);
+                setBtFeedback(null);
+                try {
+                  const name = await printTicketBluetooth(synced, logoUrl);
+                  setBtFeedback({
+                    type: 'ok',
+                    msg: `Ticket enviado por Bluetooth a ${name}.`,
+                  });
+                } catch (err: any) {
+                  const msg =
+                    err?.name === 'NotFoundError' || err?.name === 'AbortError'
+                      ? 'Selección de impresora Bluetooth cancelada.'
+                      : err?.message || 'No se pudo imprimir por Bluetooth.';
+                  setBtFeedback({ type: 'err', msg });
+                } finally {
+                  setIsPrintingBt(false);
+                }
+              }}
+              title={btPrinterName ? `Imprimir en ${btPrinterName}` : 'Conectar e imprimir en térmica 58mm'}
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-[var(--theme-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--theme-primary-hover)] disabled:opacity-50"
+            >
+              {isPrintingBt ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Bluetooth className="w-4 h-4" />
+              )}
+              <span>{isPrintingBt ? 'Imprimiendo...' : 'BT 58mm'}</span>
+            </button>
+            {btPrinterName && (
+              <button
+                type="button"
+                onClick={() => disconnectBluetoothPrinter()}
+                title={`Desconectar ${btPrinterName}`}
+                className="min-h-[42px] inline-flex items-center rounded-xl border border-emerald-700/30 bg-white px-2.5 py-2 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100/50"
+              >
+                Cambiar BT
+              </button>
+            )}
             {createPortal(
               <div className="quick-receipt-only" aria-hidden="true">
                 <div
@@ -1084,9 +1164,11 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                   </div>
                 </div>
                 <div style={{ marginBottom: 12, fontSize: 12 }}>
-                  <div>
-                    <strong>Cliente:</strong> {synced.clienteNombre}
-                  </div>
+                  {synced.mostrarClienteEnTicket !== false && (
+                    <div>
+                      <strong>Cliente:</strong> {synced.clienteNombre}
+                    </div>
+                  )}
                   <div>
                     <strong>Ruta:</strong> {synced.ruta}
                   </div>
@@ -1271,6 +1353,15 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                 </option>
               ))}
             </select>
+            <label className="mt-2 inline-flex items-center gap-2 text-xs font-medium text-[#49403A] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={mostrarClienteEnTicket}
+                onChange={(e) => setMostrarClienteEnTicket(e.target.checked)}
+                className="h-4 w-4 rounded accent-[var(--theme-primary)]"
+              />
+              <span>Mostrar nombre del cliente en el ticket</span>
+            </label>
           </div>
         </div>
 

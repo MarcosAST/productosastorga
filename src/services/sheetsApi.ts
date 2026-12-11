@@ -108,6 +108,7 @@ export const TAB_HEADERS: Record<LogicalTabKey, string[]> = {
     'Descuento Valor',
     'Descuento Monto',
     'Descuento Motivo',
+    'Mostrar Cliente',
   ],
   jornadas: [
     'ID',
@@ -1672,6 +1673,7 @@ function getFieldAliases(key: LogicalTabKey, standardHeader: string): string[] {
       descuentovalor: ['Descuento Valor', 'Valor Descuento'],
       descuentomonto: ['Descuento Monto', 'Descuento', 'Monto Descuento'],
       descuentomotivo: ['Descuento Motivo', 'Motivo Descuento', 'Nota Descuento'],
+      mostrarcliente: ['Mostrar Cliente', 'Imprimir Cliente', 'Ver Cliente'],
     },
     jornadas: {
       id: ['ID', 'Jornada ID', 'JornadaID'],
@@ -2105,6 +2107,14 @@ export async function loadAllBusinessData(
           getFieldAliases('tickets', 'Descuento Motivo'),
           firstRowHasHeaders ? -1 : 20
         );
+        const mostrarClienteRaw = getCell(
+          row,
+          headerIdx,
+          getFieldAliases('tickets', 'Mostrar Cliente'),
+          firstRowHasHeaders ? -1 : 21
+        );
+        const mostrarClienteEnTicket =
+          mostrarClienteRaw !== '' ? parseBool(mostrarClienteRaw, true) : true;
 
         const descuentoMonto =
           descuentoMontoRaw !== '' ? Math.max(0, parseNumericValue(descuentoMontoRaw)) : 0;
@@ -2162,6 +2172,7 @@ export async function loadAllBusinessData(
               }
             : {}),
           ...(abonos.length > 0 ? { abonos } : {}),
+          ...(mostrarClienteEnTicket === false ? { mostrarClienteEnTicket: false } : {}),
           rowNumber,
         });
       } else if (key === 'jornadas') {
@@ -3154,6 +3165,11 @@ export async function appendTicketSafe(
       aliases: getFieldAliases('tickets', 'Descuento Motivo'),
       value: totals.descuentoMotivo,
     },
+    {
+      standardHeader: 'Mostrar Cliente',
+      aliases: getFieldAliases('tickets', 'Mostrar Cliente'),
+      value: draft.mostrarClienteEnTicket === false ? 'No' : 'Sí',
+    },
   ]);
 
   return {
@@ -3181,6 +3197,7 @@ export async function appendTicketSafe(
     montoPagado: pay.montoPagado,
     saldoPendiente: pay.saldoPendiente,
     abonos: pay.abonos,
+    ...(draft.mostrarClienteEnTicket === false ? { mostrarClienteEnTicket: false } : {}),
   };
 }
 
@@ -3312,6 +3329,11 @@ export async function updateTicketRow(
       aliases: getFieldAliases('tickets', 'Descuento Motivo'),
       value: descuentoMonto > 0 ? ticket.descuentoMotivo || '' : '',
     },
+    {
+      standardHeader: 'Mostrar Cliente',
+      aliases: getFieldAliases('tickets', 'Mostrar Cliente'),
+      value: ticket.mostrarClienteEnTicket === false ? 'No' : 'Sí',
+    },
   ]);
 
   return {
@@ -3338,6 +3360,9 @@ export async function updateTicketRow(
     montoPagado: pay.montoPagado,
     saldoPendiente: pay.saldoPendiente,
     abonos: pay.abonos,
+    ...(ticket.mostrarClienteEnTicket === false
+      ? { mostrarClienteEnTicket: false }
+      : { mostrarClienteEnTicket: true }),
   };
 }
 
