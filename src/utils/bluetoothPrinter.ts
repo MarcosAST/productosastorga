@@ -2,8 +2,8 @@ import { Ticket } from '../types/business';
 import { formatCurrency, formatDateShort } from './formatters';
 import { getTicketPaymentSummary } from './paymentHelpers';
 import { getTicketItemTipo, getTicketSummary } from './ticketAdjustments';
-import { BUSINESS_BRANDING, resolveLogoDataUrl } from './ticketShare';
-import { DEFAULT_LOGO_PATH } from './themeManager';
+import { BUSINESS_BRANDING, drawCrispImage, resolveLogoDataUrl } from './ticketShare';
+import { THERMAL_LOGO_PATH } from './themeManager';
 
 /**
  * Direct Web Bluetooth ESC/POS thermal printing utility for 58mm portable printers
@@ -419,50 +419,113 @@ function loadBitmapImage(src: string): Promise<HTMLImageElement | null> {
 async function buildHeaderRasterEscPos(logoUrl?: string): Promise<number[]> {
   if (typeof document === 'undefined') return [];
 
-  const resolvedSrc = await resolveLogoDataUrl(logoUrl);
+  const targetSrc = logoUrl || THERMAL_LOGO_PATH;
+  const resolvedSrc = await resolveLogoDataUrl(targetSrc);
   let img = await loadBitmapImage(resolvedSrc);
-  if (!img && resolvedSrc !== DEFAULT_LOGO_PATH) {
-    img = await loadBitmapImage(DEFAULT_LOGO_PATH);
+  if (!img && resolvedSrc !== THERMAL_LOGO_PATH) {
+    img = await loadBitmapImage(THERMAL_LOGO_PATH);
   }
   if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
     return [];
   }
 
-  // Render crisp monochrome 384px wide header: noticeable Logo on LEFT + compact "Productos Astorga" beside it
+  // 58mm printhead = 384 dots total width:
+  // Left 2/3 (256 dots) = Crisp sketch logo
+  // Right 1/3 (128 dots) = Larger bold "Productos Astorga"
   const width = HEADER_BITMAP_WIDTH; // 384 dots (48 bytes wide)
-  const height = 104;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return [];
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, width, height);
-
-  const logoMaxW = 132;
-  const logoMaxH = 92;
+  const leftZoneWidth = Math.round((width * 2) / 3); // 256 dots
+  const gap = 6;
+  const logoMaxW = leftZoneWidth - gap; // 250 dots
+  const logoMaxH = 190;
   const scale = Math.min(logoMaxW / img.naturalWidth, logoMaxH / img.naturalHeight);
-  const dw = Math.max(24, Math.round(img.naturalWidth * scale));
-  const dh = Math.max(24, Math.round(img.naturalHeight * scale));
-  const gap = 14;
-  const textColW = 196;
-  const totalLockupW = Math.min(width - 8, dw + gap + textColW);
-  const startX = Math.max(4, Math.round((width - totalLockupW) / 2));
-  const logoY = Math.round((height - dh) / 2);
+  const dw = Math.max(48, Math.round(img.naturalWidth * scale));
+  const dh = Math.max(48, Math.round(img.naturalHeight * scale));
 
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, startX, logoY, dw, dh);
+  // Right 1/3 text sizing: maximize bold font size within 124px column
+  const textX = leftZoneWidth + 4;
+  const textMaxW = width - textX - 2; // 122 dots
+  const measureCanvas = document.createElement('canvas');
+  const mCtx = measureCanvas.getContext('2d');
+  let fontSize = 26;
+  if (mCtx) {
+    while (fontSize > 16) {
+      mCtx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
+      const w1 = mCtx.measureText('Productos').width;
+      const w2 = mCtx.measureText('Astorga').width;
+      if (w1 <= textMaxW && w2 <= textMaxW) break;
+      fontSize -= 1;
+    }
+  }
+  const lineStep = Math.round(fontSize * 1.18);
+  const textBlockHeight = lineStep * 2;
+  const height = Math.max(dh + 8, textBlockHeight + 16);
 
-  const textX = startX + dw + gap;
-  ctx.fillStyle = '#000000';
-  ctx.textAlign = 'left';
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.fillText('Productos', textX, 42);
-  ctx.fillText('Astorga', textX, 66);
+  // 1) Progressive multi-step downsampling of logo onto white background (prevents pixelation)
+  const logoCanvas = document.createElement('canvas');
+  logoCanvas.width = dw;
+  logoCanvas.height = dh;
+  const logoCtx = logoCanvas.getContext('2d');
+  if (!logoCtx) return [];
+  logoCtx.fillStyle = '#FFFFFF';
+  logoCtx.fillRect(0, 0, dw, dh);
+  drawCrispImage(logoCtx, img, 0, 0, dw, dh, 1);
 
-  const imgData = ctx.getImageData(0, 0, width, height).data;
+  const logoRgba = logoCtx.getImageData(0, 0, dw, dh).data;
+  const logoGray = new Float32Array(dw * dh);
+  for (let i = 0; i < dw * dh; i++) {
+    const idx = i * 4;
+    const a = logoRgba[idx + 3] / 255;
+    const r = 255 * (1 - a) + logoRgba[idx] * a;
+    const g = 255 * (1 - a) + logoRgba[idx + 1] * a;
+    const b = 255 * (1 - a) + logoRgba[idx + 2] * a;
+    let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    // Clean white background & slightly boost mid-dark sketch strokes for crisp thermal print
+    if (lum >= 238) {
+      lum = 255;
+    } else {
+      lum = Math.max(0, Math.min(255, (lum - 18) * 1.06));
+    }
+    logoGray[i] = lum;
+  }
+
+  // Floyd-Steinberg error-diffusion dithering on logo region (zero blockiness, sharp sketch lines)
+  const logoBits = new Uint8Array(dw * dh);
+  for (let y = 0; y < dh; y++) {
+    for (let x = 0; x < dw; x++) {
+      const i = y * dw + x;
+      const oldVal = logoGray[i];
+      const newVal = oldVal < 160 ? 0 : 255;
+      logoBits[i] = newVal === 0 ? 1 : 0;
+      const err = oldVal - newVal;
+      if (x + 1 < dw) logoGray[i + 1] += err * (7 / 16);
+      if (y + 1 < dh) {
+        if (x - 1 >= 0) logoGray[(y + 1) * dw + (x - 1)] += err * (3 / 16);
+        logoGray[(y + 1) * dw + x] += err * (5 / 16);
+        if (x + 1 < dw) logoGray[(y + 1) * dw + (x + 1)] += err * (1 / 16);
+      }
+    }
+  }
+
+  // 2) Crisp 1-bit vector text canvas for right 1/3 ("Productos Astorga")
+  const textCanvas = document.createElement('canvas');
+  textCanvas.width = width;
+  textCanvas.height = height;
+  const textCtx = textCanvas.getContext('2d');
+  if (!textCtx) return [];
+  textCtx.fillStyle = '#FFFFFF';
+  textCtx.fillRect(0, 0, width, height);
+  textCtx.fillStyle = '#000000';
+  textCtx.textAlign = 'left';
+  textCtx.textBaseline = 'middle';
+  textCtx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  const centerY = height / 2;
+  textCtx.fillText('Productos', textX, centerY - lineStep * 0.5);
+  textCtx.fillText('Astorga', textX, centerY + lineStep * 0.5);
+  const textRgba = textCtx.getImageData(0, 0, width, height).data;
+
+  // 3) Combine left 2/3 dithered logo + right 1/3 sharp text into ESC/POS raster bytes
+  const logoOffsetX = Math.max(0, Math.floor((leftZoneWidth - gap - dw) / 2));
+  const logoOffsetY = Math.max(0, Math.floor((height - dh) / 2));
   const bytesPerRow = width / 8; // 48
   const rasterBytes: number[] = [];
 
@@ -471,13 +534,19 @@ async function buildHeaderRasterEscPos(logoUrl?: string): Promise<number[]> {
       let byte = 0;
       for (let bit = 0; bit < 8; bit++) {
         const x = bx * 8 + bit;
-        const idx = (y * width + x) * 4;
-        const r = imgData[idx];
-        const g = imgData[idx + 1];
-        const b = imgData[idx + 2];
-        const a = imgData[idx + 3];
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        if (a > 100 && lum < 175) {
+        let isBlack = false;
+
+        const lx = x - logoOffsetX;
+        const ly = y - logoOffsetY;
+        if (lx >= 0 && lx < dw && ly >= 0 && ly < dh) {
+          isBlack = logoBits[ly * dw + lx] === 1;
+        } else if (x >= leftZoneWidth) {
+          const idx = (y * width + x) * 4;
+          const lum = 0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
+          isBlack = lum < 150;
+        }
+
+        if (isBlack) {
           byte |= 1 << (7 - bit);
         }
       }

@@ -72,7 +72,7 @@ import {
   printTicketBluetooth,
   subscribeBluetoothPrinterState,
 } from '../utils/bluetoothPrinter';
-import { DEFAULT_LOGO_PATH } from '../utils/themeManager';
+import { DEFAULT_LOGO_PATH, THERMAL_LOGO_PATH } from '../utils/themeManager';
 import { PendingMutation } from '../components/ConfirmMutationModal';
 
 const CLIENT_PRODUCTS_STORAGE_KEY = 'astorga_client_products_v1';
@@ -1075,7 +1075,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                 setIsPrintingBt(true);
                 setBtFeedback(null);
                 try {
-                  const name = await printTicketBluetooth(synced, logoUrl);
+                  const name = await printTicketBluetooth(synced, THERMAL_LOGO_PATH);
                   setBtFeedback({
                     type: 'ok',
                     msg: `Ticket enviado por Bluetooth a ${name}.`,

@@ -2,7 +2,7 @@ import { Ticket } from '../types/business';
 import { CustomChartConfig } from './customCharts';
 import { formatCurrency, formatDateShort } from './formatters';
 import { getTicketPaymentSummary } from './paymentHelpers';
-import { AppTheme, DEFAULT_LOGO_PATH, SurfaceMode } from './themeManager';
+import { AppTheme, DEFAULT_LOGO_PATH, SurfaceMode, THERMAL_LOGO_PATH } from './themeManager';
 import { getTicketItemTipo, getTicketSummary } from './ticketAdjustments';
 
 export const BUSINESS_BRANDING = {
@@ -261,7 +261,47 @@ function wrapTextLines(
   return lines;
 }
 
-function drawCrispImage(
+const thermalLogoDataUrlCache = new Map<string, string>();
+
+export async function prepareCrispThermalLogoDataUrl(
+  src = THERMAL_LOGO_PATH,
+  targetWidth = 960
+): Promise<string> {
+  const cacheKey = `${src}::${targetWidth}`;
+  const cached = thermalLogoDataUrlCache.get(cacheKey);
+  if (cached) return cached;
+
+  const resolved = await resolveLogoDataUrl(src);
+  const img = await loadImageElement(resolved, false);
+  if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+    return resolved || src;
+  }
+
+  const outW = Math.min(targetWidth, img.naturalWidth);
+  const outH = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * outW));
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return resolved || src;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, outW, outH);
+  drawCrispImage(ctx, img, 0, 0, outW, outH, 1);
+
+  try {
+    const dataUrl = canvas.toDataURL('image/png');
+    if (dataUrl.startsWith('data:')) {
+      thermalLogoDataUrlCache.set(cacheKey, dataUrl);
+      return dataUrl;
+    }
+  } catch {
+    // fallback to resolved data URL
+  }
+  return resolved || src;
+}
+
+export function drawCrispImage(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
   x: number,

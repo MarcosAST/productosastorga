@@ -51,6 +51,7 @@ import {
   buildWhatsAppTicketUrl,
   BUSINESS_BRANDING,
   downloadTicketReceiptPng,
+  prepareCrispThermalLogoDataUrl,
   resolveLogoDataUrl,
   shareTicketReceiptPng,
 } from '../utils/ticketShare';
@@ -60,7 +61,7 @@ import {
   printTicketBluetooth,
   subscribeBluetoothPrinterState,
 } from '../utils/bluetoothPrinter';
-import { DEFAULT_LOGO_PATH } from '../utils/themeManager';
+import { DEFAULT_LOGO_PATH, THERMAL_LOGO_PATH } from '../utils/themeManager';
 import { PendingMutation } from './ConfirmMutationModal';
 
 interface TicketDetailModalProps {
@@ -130,6 +131,9 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const [resolvedLogoSrc, setResolvedLogoSrc] = useState<string>(
     logoUrl || DEFAULT_LOGO_PATH
   );
+  const [resolvedThermalLogoSrc, setResolvedThermalLogoSrc] = useState<string>(
+    THERMAL_LOGO_PATH
+  );
 
   useEffect(() => {
     return subscribeBluetoothPrinterState(setBtPrinterName);
@@ -140,6 +144,11 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     resolveLogoDataUrl(logoUrl).then((dataUrl) => {
       if (active && dataUrl) {
         setResolvedLogoSrc(dataUrl);
+      }
+    });
+    prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960).then((dataUrl) => {
+      if (active && dataUrl) {
+        setResolvedThermalLogoSrc(dataUrl);
       }
     });
     return () => {
@@ -219,9 +228,16 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const whatsAppUrl = buildWhatsAppTicketUrl(ticket, clienteObj?.telefono);
 
   const triggerPrintWithMode = async (mode: 'thermal' | 'standard') => {
-    const ensured = await resolveLogoDataUrl(logoUrl);
-    if (ensured && ensured !== resolvedLogoSrc) {
-      setResolvedLogoSrc(ensured);
+    if (mode === 'thermal') {
+      const ensuredThermal = await prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960);
+      if (ensuredThermal && ensuredThermal !== resolvedThermalLogoSrc) {
+        setResolvedThermalLogoSrc(ensuredThermal);
+      }
+    } else {
+      const ensured = await resolveLogoDataUrl(logoUrl);
+      if (ensured && ensured !== resolvedLogoSrc) {
+        setResolvedLogoSrc(ensured);
+      }
     }
     const html = document.documentElement;
     html.setAttribute('data-print-mode', mode);
@@ -284,7 +300,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setIsPrintingBt(true);
     setShareFeedback('');
     try {
-      const printerName = await printTicketBluetooth(ticket, logoUrl, {
+      const printerName = await printTicketBluetooth(ticket, THERMAL_LOGO_PATH, {
         forceSelectDevice,
       });
       setShareFeedbackType('ok');
@@ -633,32 +649,58 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       : 'bg-red-50 text-red-700 border-red-200';
 
   const effectiveLogo = resolvedLogoSrc || logoUrl || DEFAULT_LOGO_PATH;
+  const effectiveThermalLogo = resolvedThermalLogoSrc || THERMAL_LOGO_PATH;
 
   const thermalPortal = createPortal(
     <div className="thermal-receipt-only" aria-hidden="true">
       <div style={{ marginBottom: 6 }}>
         <div
           style={{
-            display: 'flex',
+            display: 'grid',
+            gridTemplateColumns: '2fr 1fr',
             alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            marginBottom: 4,
+            gap: 4,
+            width: '100%',
+            marginBottom: 5,
           }}
         >
-          <img
-            src={effectiveLogo}
-            alt="Productos Astorga"
+          <div
             style={{
-              width: 78,
-              height: 56,
-              objectFit: 'contain',
-              flexShrink: 0,
-              imageRendering: 'auto',
+              minWidth: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
             }}
-          />
-          <div style={{ fontWeight: 700, fontSize: 9.5, lineHeight: 1.15, textAlign: 'left' }}>
-            Productos Astorga
+          >
+            <img
+              src={effectiveThermalLogo}
+              alt="Productos Astorga"
+              style={{
+                width: '100%',
+                height: 'auto',
+                maxHeight: 118,
+                objectFit: 'contain',
+                display: 'block',
+                imageRendering: 'auto',
+              }}
+            />
+          </div>
+          <div
+            style={{
+              minWidth: 0,
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+              fontWeight: 800,
+              fontSize: 11.5,
+              letterSpacing: '-0.02em',
+              lineHeight: 1.15,
+              textAlign: 'left',
+              color: '#000000',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Productos
+            <br />
+            Astorga
           </div>
         </div>
         <div style={{ textAlign: 'center', fontSize: 10 }}>{BUSINESS_BRANDING.location}</div>
