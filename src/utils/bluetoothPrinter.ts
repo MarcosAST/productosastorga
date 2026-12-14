@@ -120,6 +120,18 @@ export function isBluetoothPrintSupported(): boolean {
   return Boolean(nav.bluetooth && typeof nav.bluetooth.requestDevice === 'function');
 }
 
+export function isAppleWebKitOrSafari(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator as any).maxTouchPoints > 1);
+  const isMacSafari =
+    /Safari/i.test(ua) &&
+    !/Chrome|CriOS|Chromium|Edg|EdgiOS|OPR|FxiOS|Bluefy/i.test(ua);
+  return (isIOS && !/Bluefy/i.test(ua)) || isMacSafari;
+}
+
 export function getConnectedBluetoothPrinterName(): string | null {
   if (!activeDevice) return null;
   if (activeDevice.gatt && activeDevice.gatt.connected) {
@@ -209,7 +221,9 @@ async function resolveWritableCharacteristic(
 export async function connectBluetoothPrinter(forceNewSelection = false): Promise<string> {
   if (!isBluetoothPrintSupported()) {
     throw new Error(
-      'Tu navegador no permite Bluetooth directo (en iOS Safari no está disponible; usa Chrome/Edge en Android o computadora, o usa "Térmica 58mm").'
+      isAppleWebKitOrSafari()
+        ? 'Apple Safari no incluye Web Bluetooth en su motor. Usa las opciones 58mm para Safari o abre la app en Bluefy (iPhone/iPad) o Chrome/Edge (Android/Mac).'
+        : 'Este navegador no soporta Web Bluetooth directo. Usa Chrome o Edge, o utiliza "Térmica 58mm".'
     );
   }
 

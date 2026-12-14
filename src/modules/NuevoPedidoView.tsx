@@ -65,10 +65,13 @@ import {
   BUSINESS_BRANDING,
   downloadTicketReceiptPng,
   resolveLogoDataUrl,
+  shareThermal58mmPng,
 } from '../utils/ticketShare';
 import {
   disconnectBluetoothPrinter,
   getConnectedBluetoothPrinterName,
+  isAppleWebKitOrSafari,
+  isBluetoothPrintSupported,
   printTicketBluetooth,
   subscribeBluetoothPrinterState,
 } from '../utils/bluetoothPrinter';
@@ -165,6 +168,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
     getConnectedBluetoothPrinterName()
   );
   const [isPrintingBt, setIsPrintingBt] = useState(false);
+  const [showSafariBtHelper, setShowSafariBtHelper] = useState(false);
   const [btFeedback, setBtFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(
     null
   );
@@ -807,6 +811,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
         }
         setLastSavedTicket(saved);
         setBtFeedback(null);
+        setShowSafariBtHelper(false);
         setMostrarClienteEnTicket(true);
         setCart({});
         setCustomPrices({});
@@ -1072,6 +1077,12 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
               type="button"
               disabled={isPrintingBt}
               onClick={async () => {
+                if (!isBluetoothPrintSupported()) {
+                  setShowSafariBtHelper(true);
+                  setBtFeedback(null);
+                  return;
+                }
+                setShowSafariBtHelper(false);
                 setIsPrintingBt(true);
                 setBtFeedback(null);
                 try {
@@ -1109,6 +1120,52 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
               >
                 Cambiar BT
               </button>
+            )}
+            {showSafariBtHelper && (
+              <div className="w-full basis-full mt-2 rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2 text-xs text-amber-950">
+                <p>
+                  {isAppleWebKitOrSafari()
+                    ? 'Safari de Apple bloquea Web Bluetooth por política del sistema. Para imprimir directo en 58 mm desde iPhone/iPad o Mac:'
+                    : 'Este navegador no soporta Web Bluetooth directo. Usa esta alternativa para 58 mm:'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const mode = await shareThermal58mmPng(synced);
+                        setBtFeedback({
+                          type: 'ok',
+                          msg:
+                            mode === 'shared'
+                              ? 'Ticket 58mm compartido: elige la app de tu impresora Bluetooth.'
+                              : 'Ticket 58mm descargado en PNG listo para tu app Bluetooth.',
+                        });
+                      } catch (err: any) {
+                        setBtFeedback({
+                          type: 'err',
+                          msg: err?.message || 'No se pudo generar la imagen 58mm.',
+                        });
+                      }
+                    }}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[var(--theme-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--theme-primary-hover)]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Enviar imagen 58mm a app BT</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onViewTicket(synced, false)}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Abrir vista Térmica 58mm</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-amber-900">
+                  Tip: para Bluetooth 100% directo desde iPhone/iPad abre esta web en <strong>Bluefy</strong> (App Store); en Android/Mac usa <strong>Chrome</strong> o <strong>Edge</strong>.
+                </p>
+              </div>
             )}
             {createPortal(
               <div className="quick-receipt-only" aria-hidden="true">

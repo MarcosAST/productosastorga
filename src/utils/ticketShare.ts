@@ -746,6 +746,294 @@ export async function shareTicketReceiptPng(
   return 'downloaded';
 }
 
+export async function renderThermal58mmPngBlob(
+  ticket: Ticket,
+  logoUrl = THERMAL_LOGO_PATH
+): Promise<Blob> {
+  const payment = getTicketPaymentSummary(ticket);
+  const summary = getTicketSummary(ticket);
+  const showClientOnTicket = ticket.mostrarClienteEnTicket !== false;
+  const dpr = 2;
+  const width = 384; // Exact 58mm thermal width
+  const padX = 8;
+  const contentW = width - padX * 2;
+
+  const resolvedSrc = await resolveLogoDataUrl(logoUrl);
+  const logoImg =
+    (await loadImageElement(resolvedSrc, false)) ||
+    (await loadImageElement(THERMAL_LOGO_PATH, false));
+
+  const leftZoneW = Math.round((width * 2) / 3); // 256px (2/3)
+  const logoMaxW = leftZoneW - 8;
+  const logoMaxH = 190;
+  let logoDw = 0;
+  let logoDh = 0;
+  if (logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0) {
+    const scale = Math.min(logoMaxW / logoImg.naturalWidth, logoMaxH / logoImg.naturalHeight);
+    logoDw = Math.max(48, Math.round(logoImg.naturalWidth * scale));
+    logoDh = Math.max(48, Math.round(logoImg.naturalHeight * scale));
+  }
+
+  const textX = leftZoneW + 4;
+  const textMaxW = width - textX - 4;
+  const measureCanvas = document.createElement('canvas');
+  const mCtx = measureCanvas.getContext('2d')!;
+  let brandFontSize = 24;
+  while (brandFontSize > 16) {
+    mCtx.font = `800 ${brandFontSize}px system-ui, -apple-system, sans-serif`;
+    if (
+      mCtx.measureText('Productos').width <= textMaxW &&
+      mCtx.measureText('Astorga').width <= textMaxW
+    ) {
+      break;
+    }
+    brandFontSize -= 1;
+  }
+  const headerH = Math.max(logoDh + 6, brandFontSize * 2.5);
+
+  mCtx.font = '700 15px system-ui, -apple-system, sans-serif';
+  const itemLayouts = ticket.items.map((it) => {
+    const tipo = getTicketItemTipo(it);
+    const title = tipo !== 'Venta' ? `${it.productoNombre} [${tipo}]` : it.productoNombre;
+    return {
+      item: it,
+      tipo,
+      lines: wrapTextLines(mCtx, title, contentW),
+    };
+  });
+
+  const itemsH = itemLayouts.reduce(
+    (sum, l) => sum + l.lines.length * 19 + 24 + (l.item.motivo ? 17 : 0),
+    0
+  );
+  const adjH =
+    (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0 ? 22 : 0) +
+    (summary.devolucionesMonto > 0 ? 20 : 0) +
+    (summary.descuentoMonto > 0 ? 20 : 0);
+  const metaRowsCount = 3 + (showClientOnTicket ? 1 : 0);
+  const paymentExtraH = payment.saldoPendiente > 0 ? 40 : 0;
+
+  const totalHeight =
+    16 +
+    headerH +
+    62 + // location + IG + WA
+    metaRowsCount * 20 +
+    20 +
+    Math.max(24, itemsH) +
+    20 +
+    adjH +
+    82 +
+    paymentExtraH +
+    46;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width * dpr;
+  canvas.height = totalHeight * dpr;
+  const ctx = canvas.getContext('2d')!;
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, totalHeight);
+
+  let y = 12;
+
+  // Header: 2/3 left logo + 1/3 right Productos Astorga
+  if (logoImg && logoDw > 0 && logoDh > 0) {
+    const logoX = Math.max(2, Math.round((leftZoneW - 6 - logoDw) / 2));
+    const logoY = y + Math.round((headerH - logoDh) / 2);
+    drawCrispImage(ctx, logoImg, logoX, logoY, logoDw, logoDh, dpr);
+  }
+  ctx.fillStyle = '#000000';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 ${brandFontSize}px system-ui, -apple-system, sans-serif`;
+  const centerY = y + headerH / 2;
+  const lineStep = Math.round(brandFontSize * 1.18);
+  ctx.fillText('Productos', textX, centerY - lineStep * 0.5);
+  ctx.fillText('Astorga', textX, centerY + lineStep * 0.5);
+  ctx.textBaseline = 'alphabetic';
+  y += headerH + 6;
+
+  ctx.textAlign = 'center';
+  ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+  ctx.fillText(BUSINESS_BRANDING.location, width / 2, y + 12);
+  ctx.fillText(`IG: ${BUSINESS_BRANDING.instagram}`, width / 2, y + 29);
+  ctx.fillText(`Cel / WA: ${BUSINESS_BRANDING.phone}`, width / 2, y + 46);
+  y += 58;
+
+  const drawDash = () => {
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padX, y);
+    ctx.lineTo(width - padX, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    y += 16;
+  };
+
+  drawDash();
+
+  const meta: Array<[string, string, boolean]> = [
+    ['Folio:', ticket.folio, true],
+    ['Fecha:', formatDateShort(ticket.fecha), false],
+    ...(showClientOnTicket ? [['Cliente:', ticket.clienteNombre, false] as [string, string, boolean]] : []),
+    ['Ruta:', ticket.ruta, false],
+  ];
+  for (const [k, v, bold] of meta) {
+    ctx.textAlign = 'left';
+    ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText(k, padX, y);
+    ctx.textAlign = 'right';
+    ctx.font = `${bold ? '700' : '500'} 14px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(v.slice(0, 30), width - padX, y);
+    y += 20;
+  }
+
+  y -= 4;
+  drawDash();
+
+  for (const layout of itemLayouts) {
+    const it = layout.item;
+    ctx.textAlign = 'left';
+    ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+    for (const line of layout.lines) {
+      ctx.fillText(line, padX, y);
+      y += 18;
+    }
+    const unitStr =
+      layout.tipo === 'Cortesía' || layout.tipo === 'Cambio'
+        ? '$0.00'
+        : formatCurrency(it.precioUnitario);
+    const subStr =
+      layout.tipo === 'Devolución'
+        ? `-${formatCurrency(Math.abs(it.subtotal))}`
+        : formatCurrency(it.subtotal);
+    ctx.font = '500 13.5px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${it.cantidad} x ${unitStr}`, padX, y);
+    ctx.textAlign = 'right';
+    ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText(subStr, width - padX, y);
+    y += 22;
+
+    if (it.motivo) {
+      ctx.textAlign = 'left';
+      ctx.font = '500 12px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`(${it.motivo.slice(0, 36)})`, padX + 6, y - 4);
+      y += 16;
+    }
+  }
+
+  drawDash();
+
+  if (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0) {
+    ctx.font = '500 13.5px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('Subtotal:', padX, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(formatCurrency(summary.subtotalBruto), width - padX, y);
+    y += 20;
+
+    if (summary.devolucionesMonto > 0) {
+      ctx.textAlign = 'left';
+      ctx.fillText('Devoluciones:', padX, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(`-${formatCurrency(summary.devolucionesMonto)}`, width - padX, y);
+      y += 20;
+    }
+    if (summary.descuentoMonto > 0) {
+      ctx.textAlign = 'left';
+      const dLabel =
+        summary.descuentoTipo === 'porcentaje' && summary.descuentoValor > 0
+          ? `Desc. (${summary.descuentoValor}%):`
+          : 'Descuento:';
+      ctx.fillText(dLabel, padX, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(`-${formatCurrency(summary.descuentoMonto)}`, width - padX, y);
+      y += 20;
+    }
+  }
+
+  ctx.font = '500 14px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Piezas:', padX, y);
+  ctx.textAlign = 'right';
+  ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+  ctx.fillText(String(ticket.totalPiezas), width - padX, y);
+  y += 24;
+
+  ctx.font = '800 18px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('TOTAL:', padX, y);
+  ctx.textAlign = 'right';
+  ctx.fillText(formatCurrency(ticket.totalImporte), width - padX, y);
+  y += 22;
+
+  ctx.textAlign = 'left';
+  ctx.font = '600 13.5px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`Pago: ${payment.estadoPago} (${payment.metodoPago})`, padX, y);
+  y += 19;
+
+  if (payment.saldoPendiente > 0) {
+    ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`Abonado: ${formatCurrency(payment.montoPagado)}`, padX, y);
+    y += 18;
+    ctx.font = '700 13.5px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`Saldo pendiente: ${formatCurrency(payment.saldoPendiente)}`, padX, y);
+    y += 20;
+  }
+
+  y += 2;
+  drawDash();
+
+  ctx.textAlign = 'center';
+  ctx.font = '600 13px system-ui, -apple-system, sans-serif';
+  ctx.fillText('¡Gracias por su preferencia!', width / 2, y + 2);
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error('No se pudo generar la imagen térmica 58mm.'));
+        return;
+      }
+      resolve(blob);
+    }, 'image/png');
+  });
+}
+
+export async function shareThermal58mmPng(
+  ticket: Ticket
+): Promise<'shared' | 'downloaded'> {
+  const blob = await renderThermal58mmPngBlob(ticket, THERMAL_LOGO_PATH);
+  const file = new File([blob], `Ticket-${ticket.folio}-58mm.png`, {
+    type: 'image/png',
+  });
+  const nav: any = navigator;
+  if (nav && typeof nav.share === 'function' && typeof nav.canShare === 'function') {
+    try {
+      if (nav.canShare({ files: [file] })) {
+        await nav.share({
+          title: `Ticket 58mm ${ticket.folio}`,
+          files: [file],
+        });
+        return 'shared';
+      }
+    } catch {
+      // User cancelled or share unsupported; fall back to download
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Ticket-${ticket.folio}-58mm.png`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return 'downloaded';
+}
+
 export interface AppSettingsBackupPayload {
   version: 1;
   updatedAt: string;

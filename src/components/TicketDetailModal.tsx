@@ -53,11 +53,14 @@ import {
   downloadTicketReceiptPng,
   prepareCrispThermalLogoDataUrl,
   resolveLogoDataUrl,
+  shareThermal58mmPng,
   shareTicketReceiptPng,
 } from '../utils/ticketShare';
 import {
   disconnectBluetoothPrinter,
   getConnectedBluetoothPrinterName,
+  isAppleWebKitOrSafari,
+  isBluetoothPrintSupported,
   printTicketBluetooth,
   subscribeBluetoothPrinterState,
 } from '../utils/bluetoothPrinter';
@@ -125,6 +128,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const [shareFeedbackType, setShareFeedbackType] = useState<'ok' | 'err'>('ok');
   const [isGeneratingPng, setIsGeneratingPng] = useState(false);
   const [isPrintingBt, setIsPrintingBt] = useState(false);
+  const [showSafariBtHelper, setShowSafariBtHelper] = useState(false);
   const [btPrinterName, setBtPrinterName] = useState<string | null>(() =>
     getConnectedBluetoothPrinterName()
   );
@@ -188,6 +192,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setAbonoNotas('');
     setShareFeedback('');
     setShareFeedbackType('ok');
+    setShowSafariBtHelper(false);
   }, [ticket, initialEditMode]);
 
   const routeClients = useMemo(() => {
@@ -297,6 +302,12 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   };
 
   const handleBluetoothPrint = async (forceSelectDevice = false) => {
+    if (!isBluetoothPrintSupported()) {
+      setShowSafariBtHelper(true);
+      setShareFeedback('');
+      return;
+    }
+    setShowSafariBtHelper(false);
     setIsPrintingBt(true);
     setShareFeedback('');
     try {
@@ -314,6 +325,25 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       }
     } finally {
       setIsPrintingBt(false);
+    }
+  };
+
+  const handleShareThermal58mm = async () => {
+    setIsGeneratingPng(true);
+    setShareFeedback('');
+    try {
+      const mode = await shareThermal58mmPng(ticket);
+      setShareFeedbackType('ok');
+      setShareFeedback(
+        mode === 'shared'
+          ? 'Ticket 58mm compartido: selecciona la app de tu impresora Bluetooth.'
+          : 'Ticket 58mm descargado en PNG listo para imprimir en tu app Bluetooth.'
+      );
+    } catch (err: any) {
+      setShareFeedbackType('err');
+      setShareFeedback(err?.message || 'No se pudo generar el ticket 58mm.');
+    } finally {
+      setIsGeneratingPng(false);
     }
   };
 
@@ -1442,6 +1472,38 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                       >
                         Desconectar
                       </button>
+                    </div>
+                  )}
+                  {showSafariBtHelper && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2.5 text-xs text-amber-950">
+                      <p className="leading-relaxed">
+                        {isAppleWebKitOrSafari()
+                          ? 'Safari de Apple (y navegadores estándar en iPhone/iPad) bloquea Web Bluetooth por política del sistema. Para imprimir directo en tu térmica 58 mm usa una de estas opciones:'
+                          : 'Este navegador no soporta Web Bluetooth directo. Usa estas opciones para imprimir en 58 mm:'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isGeneratingPng}
+                          onClick={() => void handleShareThermal58mm()}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[var(--theme-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--theme-primary-hover)] disabled:opacity-50"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Enviar imagen 58mm a app BT</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleThermalPrint}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Imprimir Térmica 58mm</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-amber-900">
+                        Tip: para impresión Bluetooth 100% directa con 1 toque en iPhone/iPad abre este enlace en{' '}
+                        <strong>Bluefy</strong> (App Store); en Android o Mac usa <strong>Chrome</strong> o <strong>Edge</strong>.
+                      </p>
                     </div>
                   )}
                   {shareFeedback && (
