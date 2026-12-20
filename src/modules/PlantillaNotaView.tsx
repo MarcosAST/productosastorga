@@ -1568,6 +1568,44 @@ export const PlantillaNotaView: React.FC<PlantillaNotaViewProps> = ({
                     />
                   </label>
                 </div>
+
+                {/* Bluetooth print speed & sharpness selector */}
+                <div className="border-t border-[#EFECE6] pt-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-bold text-[#1F1A17]">
+                      Impresión Bluetooth
+                    </span>
+                    <span className="text-[9.5px] font-semibold text-[#6E6259]">
+                      {(draft.bluetoothPrintMode || 'fast') === 'fast'
+                        ? 'Texto nativo nítido'
+                        : 'Imagen completa'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => patch({ bluetoothPrintMode: 'fast' })}
+                      className={`min-h-[28px] rounded-md border px-2 text-[10.5px] font-semibold transition-colors ${
+                        (draft.bluetoothPrintMode || 'fast') === 'fast'
+                          ? 'border-[var(--theme-primary)] bg-[var(--theme-primary)] text-white'
+                          : 'border-[#D8D1C7] bg-white text-[#49403A] hover:bg-[#FAF8F5]'
+                      }`}
+                    >
+                      Rápida y nítida
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => patch({ bluetoothPrintMode: 'design' })}
+                      className={`min-h-[28px] rounded-md border px-2 text-[10.5px] font-semibold transition-colors ${
+                        draft.bluetoothPrintMode === 'design'
+                          ? 'border-[var(--theme-primary)] bg-[var(--theme-primary)] text-white'
+                          : 'border-[#D8D1C7] bg-white text-[#49403A] hover:bg-[#FAF8F5]'
+                      }`}
+                    >
+                      Gráfica exacta
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Quick starting presets */}

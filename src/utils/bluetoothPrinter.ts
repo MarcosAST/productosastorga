@@ -1,9 +1,24 @@
 import { Ticket } from '../types/business';
 import { formatCurrency, formatDateShort } from './formatters';
 import { getTicketPaymentSummary } from './paymentHelpers';
-import { getTicketItemTipo, getTicketSummary } from './ticketAdjustments';
-import { BUSINESS_BRANDING, drawCrispImage, resolveLogoDataUrl } from './ticketShare';
+import {
+  getTicketItemBadgeLabel,
+  getTicketItemTipo,
+  getTicketSummary,
+} from './ticketAdjustments';
+import { renderThermalFreeformForEscPos, resolveLogoDataUrl, drawCrispImage } from './ticketShare';
 import { THERMAL_LOGO_PATH } from './themeManager';
+import {
+  getThermalFontCanvasStack,
+  getVisibleFreeElements,
+  loadThermalTemplate,
+  normalizeThermalTemplate,
+  resolveElementTypography,
+  resolveThermalLogoPath,
+  THERMAL_CANVAS_WIDTH,
+  ThermalFreeElement,
+  ThermalReceiptConfig,
+} from './thermalTemplate';
 
 /**
  * Direct Web Bluetooth ESC/POS thermal printing utility for 58mm portable printers
@@ -101,7 +116,6 @@ const OPTIONAL_PRINTER_SERVICES = Array.from(
 );
 
 const PAPER_COLS = 32; // Standard 58mm Font-A line width
-const HEADER_BITMAP_WIDTH = 384; // Standard 58mm printhead dots (must be divisible by 8)
 
 let activeDevice: WebBluetoothDevice | null = null;
 let activeCharacteristic: WebBluetoothCharacteristic | null = null;
@@ -118,6 +132,18 @@ export function isBluetoothPrintSupported(): boolean {
   if (typeof navigator === 'undefined') return false;
   const nav = navigator as NavigatorWithBluetooth;
   return Boolean(nav.bluetooth && typeof nav.bluetooth.requestDevice === 'function');
+}
+
+export function isAppleWebKitOrSafari(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator as any).maxTouchPoints > 1);
+  const isMacSafari =
+    /Safari/i.test(ua) &&
+    !/Chrome|CriOS|Chromium|Edg|EdgiOS|OPR|FxiOS|Bluefy/i.test(ua);
+  return (isIOS && !/Bluefy/i.test(ua)) || isMacSafari;
 }
 
 export function getConnectedBluetoothPrinterName(): string | null {
@@ -209,7 +235,9 @@ async function resolveWritableCharacteristic(
 export async function connectBluetoothPrinter(forceNewSelection = false): Promise<string> {
   if (!isBluetoothPrintSupported()) {
     throw new Error(
-      'Tu navegador no permite Bluetooth directo (en iOS Safari no está disponible; usa Chrome/Edge en Android o computadora, o usa "Térmica 58mm").'
+      isAppleWebKitOrSafari()
+        ? 'Apple Safari no incluye Web Bluetooth en su motor. Usa las opciones 58mm para Safari o abre la app en Bluefy (iPhone/iPad) o Chrome/Edge (Android/Mac).'
+        : 'Este navegador no soporta Web Bluetooth directo. Usa Chrome o Edge, o utiliza "Térmica 58mm".'
     );
   }
 
@@ -264,7 +292,7 @@ async function sendEscPosBuffer(
   char: WebBluetoothCharacteristic,
   data: Uint8Array
 ): Promise<void> {
-  let chunkSize = char.properties.writeWithoutResponse ? 60 : 20;
+  let chunkSize = char.properties.writeWithoutResponse ? 100 : 20;
   let offset = 0;
 
   while (offset < data.length) {
@@ -272,8 +300,12 @@ async function sendEscPosBuffer(
     try {
       await writeBleChunk(char, slice);
       offset += slice.length;
-      await delay(chunkSize > 20 ? 18 : 14);
+      await delay(chunkSize >= 100 ? 8 : chunkSize > 20 ? 10 : 6);
     } catch (err) {
+      if (chunkSize > 60) {
+        chunkSize = 60;
+        continue;
+      }
       if (chunkSize > 20) {
         // Retry with conservative 20-byte BLE minimum MTU
         chunkSize = 20;
@@ -416,85 +448,70 @@ function loadBitmapImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-async function buildHeaderRasterEscPos(logoUrl?: string): Promise<number[]> {
-  if (typeof document === 'undefined') return [];
-
-  const targetSrc = logoUrl || THERMAL_LOGO_PATH;
-  const resolvedSrc = await resolveLogoDataUrl(targetSrc);
-  let img = await loadBitmapImage(resolvedSrc);
-  if (!img && resolvedSrc !== THERMAL_LOGO_PATH) {
-    img = await loadBitmapImage(THERMAL_LOGO_PATH);
-  }
-  if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
-    return [];
-  }
-
-  // 58mm printhead = 384 dots total width:
-  // Left 2/3 (256 dots) = Crisp sketch logo
-  // Right 1/3 (128 dots) = Larger bold "Productos Astorga"
-  const width = HEADER_BITMAP_WIDTH; // 384 dots (48 bytes wide)
-  const leftZoneWidth = Math.round((width * 2) / 3); // 256 dots
-  const gap = 6;
-  const logoMaxW = leftZoneWidth - gap; // 250 dots
-  const logoMaxH = 190;
-  const scale = Math.min(logoMaxW / img.naturalWidth, logoMaxH / img.naturalHeight);
-  const dw = Math.max(48, Math.round(img.naturalWidth * scale));
-  const dh = Math.max(48, Math.round(img.naturalHeight * scale));
-
-  // Right 1/3 text sizing: maximize bold font size within 124px column
-  const textX = leftZoneWidth + 4;
-  const textMaxW = width - textX - 2; // 122 dots
-  const measureCanvas = document.createElement('canvas');
-  const mCtx = measureCanvas.getContext('2d');
-  let fontSize = 26;
-  if (mCtx) {
-    while (fontSize > 16) {
-      mCtx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
-      const w1 = mCtx.measureText('Productos').width;
-      const w2 = mCtx.measureText('Astorga').width;
-      if (w1 <= textMaxW && w2 <= textMaxW) break;
-      fontSize -= 1;
-    }
-  }
-  const lineStep = Math.round(fontSize * 1.18);
-  const textBlockHeight = lineStep * 2;
-  const height = Math.max(dh + 8, textBlockHeight + 16);
-
-  // 1) Progressive multi-step downsampling of logo onto white background (prevents pixelation)
+/**
+ * Convert logo image to crisp 1-bit dots:
+ * - Monochrome/line-art logos (like ink sketches) use clean sharp thresholding (zero speckle!)
+ * - Color/photographic logos use Floyd-Steinberg dithering for natural shading.
+ */
+function logoToMonoBits(
+  img: HTMLImageElement,
+  dw: number,
+  dh: number
+): Uint8Array | null {
   const logoCanvas = document.createElement('canvas');
   logoCanvas.width = dw;
   logoCanvas.height = dh;
   const logoCtx = logoCanvas.getContext('2d');
-  if (!logoCtx) return [];
+  if (!logoCtx) return null;
   logoCtx.fillStyle = '#FFFFFF';
   logoCtx.fillRect(0, 0, dw, dh);
   drawCrispImage(logoCtx, img, 0, 0, dw, dh, 1);
 
   const logoRgba = logoCtx.getImageData(0, 0, dw, dh).data;
-  const logoGray = new Float32Array(dw * dh);
-  for (let i = 0; i < dw * dh; i++) {
+  const total = dw * dh;
+  const logoGray = new Float32Array(total);
+  let chromaticCount = 0;
+  let nonWhiteCount = 0;
+
+  for (let i = 0; i < total; i++) {
     const idx = i * 4;
     const a = logoRgba[idx + 3] / 255;
     const r = 255 * (1 - a) + logoRgba[idx] * a;
     const g = 255 * (1 - a) + logoRgba[idx + 1] * a;
     const b = 255 * (1 - a) + logoRgba[idx + 2] * a;
-    let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    // Clean white background & slightly boost mid-dark sketch strokes for crisp thermal print
-    if (lum >= 238) {
-      lum = 255;
-    } else {
-      lum = Math.max(0, Math.min(255, (lum - 18) * 1.06));
-    }
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
     logoGray[i] = lum;
+    if (lum < 238) {
+      nonWhiteCount++;
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      if (maxC - minC > 38) {
+        chromaticCount++;
+      }
+    }
   }
 
-  // Floyd-Steinberg error-diffusion dithering on logo region (zero blockiness, sharp sketch lines)
-  const logoBits = new Uint8Array(dw * dh);
+  const isLineArt = nonWhiteCount === 0 || chromaticCount / nonWhiteCount < 0.08;
+  const logoBits = new Uint8Array(total);
+
+  if (isLineArt) {
+    // Crisp solid threshold keeps sketch/ink logos dark and razor sharp
+    for (let i = 0; i < total; i++) {
+      logoBits[i] = logoGray[i] < 192 ? 1 : 0;
+    }
+    return logoBits;
+  }
+
+  // Photographic / colored logo: gentle contrast boost + Floyd-Steinberg dithering
+  for (let i = 0; i < total; i++) {
+    logoGray[i] =
+      logoGray[i] >= 238 ? 255 : Math.max(0, Math.min(255, (logoGray[i] - 18) * 1.08));
+  }
   for (let y = 0; y < dh; y++) {
     for (let x = 0; x < dw; x++) {
       const i = y * dw + x;
       const oldVal = logoGray[i];
-      const newVal = oldVal < 160 ? 0 : 255;
+      const newVal = oldVal < 165 ? 0 : 255;
       logoBits[i] = newVal === 0 ? 1 : 0;
       const err = oldVal - newVal;
       if (x + 1 < dw) logoGray[i + 1] += err * (7 / 16);
@@ -505,203 +522,637 @@ async function buildHeaderRasterEscPos(logoUrl?: string): Promise<number[]> {
       }
     }
   }
+  return logoBits;
+}
 
-  // 2) Crisp 1-bit vector text canvas for right 1/3 ("Productos Astorga")
-  const textCanvas = document.createElement('canvas');
-  textCanvas.width = width;
-  textCanvas.height = height;
-  const textCtx = textCanvas.getContext('2d');
-  if (!textCtx) return [];
-  textCtx.fillStyle = '#FFFFFF';
-  textCtx.fillRect(0, 0, width, height);
-  textCtx.fillStyle = '#000000';
-  textCtx.textAlign = 'left';
-  textCtx.textBaseline = 'middle';
-  textCtx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
-  const centerY = height / 2;
-  textCtx.fillText('Productos', textX, centerY - lineStep * 0.5);
-  textCtx.fillText('Astorga', textX, centerY + lineStep * 0.5);
-  const textRgba = textCtx.getImageData(0, 0, width, height).data;
+/**
+ * Encode a 1-bit bitmap into compact ESC/POS bands, trimming empty top/bottom
+ * margins and replacing blank vertical runs (>= 8 dots) with fast ESC J feeds.
+ */
+function encodeMonoBitsToEscPos(
+  bits: Uint8Array,
+  width: number,
+  height: number,
+  bandHeight = 128
+): number[] {
+  const bytesPerRow = Math.ceil(width / 8);
 
-  // 3) Combine left 2/3 dithered logo + right 1/3 sharp text into ESC/POS raster bytes
-  const logoOffsetX = Math.max(0, Math.floor((leftZoneWidth - gap - dw) / 2));
-  const logoOffsetY = Math.max(0, Math.floor((height - dh) / 2));
-  const bytesPerRow = width / 8; // 48
-  const rasterBytes: number[] = [];
+  const rowHasInk = (y: number): boolean => {
+    const base = y * width;
+    for (let x = 0; x < width; x++) {
+      if (bits[base + x]) return true;
+    }
+    return false;
+  };
 
+  let firstInk = -1;
+  let lastInk = -1;
   for (let y = 0; y < height; y++) {
-    for (let bx = 0; bx < bytesPerRow; bx++) {
-      let byte = 0;
-      for (let bit = 0; bit < 8; bit++) {
-        const x = bx * 8 + bit;
-        let isBlack = false;
+    if (rowHasInk(y)) {
+      if (firstInk === -1) firstInk = y;
+      lastInk = y;
+    }
+  }
+  if (firstInk === -1) return [];
 
-        const lx = x - logoOffsetX;
-        const ly = y - logoOffsetY;
-        if (lx >= 0 && lx < dw && ly >= 0 && ly < dh) {
-          isBlack = logoBits[ly * dw + lx] === 1;
-        } else if (x >= leftZoneWidth) {
-          const idx = (y * width + x) * 4;
-          const lum = 0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
-          isBlack = lum < 150;
+  const out: number[] = [0x1b, 0x61, 0x01]; // center alignment
+  let y = firstInk;
+
+  while (y <= lastInk) {
+    // Skip runs of 8+ pure-white rows using fast hardware paper feed (ESC J n)
+    let blankRun = 0;
+    while (y + blankRun <= lastInk && !rowHasInk(y + blankRun)) {
+      blankRun++;
+    }
+    if (blankRun >= 8) {
+      let rem = blankRun;
+      while (rem > 0) {
+        const step = Math.min(255, rem);
+        out.push(0x1b, 0x4a, step);
+        rem -= step;
+      }
+      y += blankRun;
+      continue;
+    }
+
+    // Collect inked band (stop early if a large blank gap appears)
+    const maxEnd = Math.min(lastInk + 1, y + bandHeight);
+    let bandEnd = y;
+    while (bandEnd < maxEnd) {
+      let gap = 0;
+      while (bandEnd + gap < maxEnd && !rowHasInk(bandEnd + gap)) gap++;
+      if (gap >= 8 && bandEnd > y) break;
+      bandEnd += Math.max(1, gap);
+    }
+    const sliceH = bandEnd - y;
+    out.push(
+      0x1d,
+      0x76,
+      0x30,
+      0x00,
+      bytesPerRow & 0xff,
+      (bytesPerRow >> 8) & 0xff,
+      sliceH & 0xff,
+      (sliceH >> 8) & 0xff
+    );
+
+    for (let dy = 0; dy < sliceH; dy++) {
+      const rowOffset = (y + dy) * width;
+      for (let bx = 0; bx < bytesPerRow; bx++) {
+        let byte = 0;
+        for (let bit = 0; bit < 8; bit++) {
+          const x = bx * 8 + bit;
+          if (x < width && bits[rowOffset + x]) {
+            byte |= 1 << (7 - bit);
+          }
         }
+        out.push(byte);
+      }
+    }
+    y = bandEnd;
+  }
 
-        if (isBlack) {
-          byte |= 1 << (7 - bit);
+  return out;
+}
+
+function encodeRasterBandsEscPos(
+  rendered: NonNullable<ReturnType<typeof renderThermalFreeformForEscPos>>,
+  bandHeight = 128
+): number[] {
+  const { width, height, textRgba, logoPlacement } = rendered;
+  const logoBits = logoPlacement
+    ? logoToMonoBits(logoPlacement.img, logoPlacement.w, logoPlacement.h)
+    : null;
+
+  const bits = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = y * width + x;
+      const idx = p * 4;
+      const alpha = textRgba[idx + 3];
+
+      if (alpha > 80) {
+        const lum =
+          0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
+        bits[p] = lum < 192 ? 1 : 0;
+      } else if (logoPlacement && logoBits) {
+        const lx = x - logoPlacement.x;
+        const ly = y - logoPlacement.y;
+        if (lx >= 0 && lx < logoPlacement.w && ly >= 0 && ly < logoPlacement.h) {
+          bits[p] = logoBits[ly * logoPlacement.w + lx];
         }
       }
-      rasterBytes.push(byte);
     }
   }
 
-  // GS v 0: 1D 76 30 m xL xH yL yH [data]
-  const xL = bytesPerRow & 0xff;
-  const xH = (bytesPerRow >> 8) & 0xff;
-  const yL = height & 0xff;
-  const yH = (height >> 8) & 0xff;
+  return encodeMonoBitsToEscPos(bits, width, height, bandHeight);
+}
 
-  return [0x1b, 0x61, 0x01, 0x1d, 0x76, 0x30, 0x00, xL, xH, yL, yH, ...rasterBytes, 0x0a];
+/**
+ * Render ONLY the top compact header band (logo + any side-by-side brand/contact)
+ * as a crisp 384-dot bitmap, so body text stays blazing-fast native ESC/POS fonts.
+ */
+function renderCompactHeaderEscPos(
+  logoEl: ThermalFreeElement,
+  sideEls: ThermalFreeElement[],
+  config: ThermalReceiptConfig,
+  logoImg: HTMLImageElement
+): number[] {
+  if (typeof document === 'undefined' || logoImg.naturalWidth <= 0) return [];
+  const width = THERMAL_CANVAS_WIDTH;
+  const maxLogoH = logoEl.h ?? Math.round(config.logoMaxHeightPx * 1.25);
+
+  const minY = Math.min(logoEl.y, ...sideEls.map((e) => e.y));
+  const estHeight = Math.max(
+    logoEl.y - minY + maxLogoH,
+    ...sideEls.map((e) => e.y - minY + (e.kind === 'brand' ? 120 : 96))
+  );
+  const canvasH = Math.max(40, Math.min(340, Math.ceil(estHeight + 8)));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = canvasH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return [];
+  ctx.clearRect(0, 0, width, canvasH);
+
+  // Draw side-by-side text elements (brand / contact) cleanly
+  const drawWrapped = (el: ThermalFreeElement, rawLines: string[]) => {
+    const typo = resolveElementTypography(el, config);
+    const fontStack = getThermalFontCanvasStack(typo.fontFamily);
+    const px = Math.round(typo.fontPx);
+    const weight = typo.isBold ? 800 : 600;
+    ctx.font = `${typo.fontStyleCss === 'italic' ? 'italic ' : ''}${weight} ${px}px ${fontStack}`;
+    ctx.fillStyle = '#000000';
+    ctx.textAlign =
+      typo.align === 'left' ? 'left' : typo.align === 'right' ? 'right' : 'center';
+    const xPos =
+      typo.align === 'left'
+        ? el.x
+        : typo.align === 'right'
+        ? el.x + el.w
+        : el.x + el.w / 2;
+    const step = Math.round(px * typo.lineHeight);
+    let yy = el.y - minY + px * 0.9;
+
+    const allLines: string[] = [];
+    for (const raw of rawLines) {
+      const txt = typo.uppercase ? raw.toUpperCase() : raw;
+      if (el.kind === 'brand' && el.w < 210) {
+        allLines.push(...txt.split(/\s+/).filter(Boolean));
+      } else {
+        const words = txt.split(/\s+/).filter(Boolean);
+        let cur = '';
+        for (const w of words) {
+          const test = cur ? `${cur} ${w}` : w;
+          if (ctx.measureText(test).width > el.w && cur) {
+            allLines.push(cur);
+            cur = w;
+          } else {
+            cur = test;
+          }
+        }
+        if (cur) allLines.push(cur);
+      }
+    }
+
+    for (const line of allLines) {
+      if (yy <= canvasH - 2) {
+        ctx.fillText(line, xPos, yy);
+      }
+      yy += step;
+    }
+  };
+
+  for (const el of sideEls) {
+    if (el.kind === 'brand' && config.brandTitle.trim()) {
+      drawWrapped(el, [config.brandTitle.trim()]);
+    } else if (el.kind === 'contact') {
+      drawWrapped(
+        el,
+        [config.locationText.trim(), config.instagramText.trim(), config.phoneText.trim()].filter(
+          Boolean
+        )
+      );
+    }
+  }
+
+  const textRgba = ctx.getImageData(0, 0, width, canvasH).data;
+
+  // Compute logo placement inside canvas
+  const scale = Math.min(logoEl.w / logoImg.naturalWidth, maxLogoH / logoImg.naturalHeight);
+  const dw = Math.max(16, Math.round(logoImg.naturalWidth * scale));
+  const dh = Math.max(16, Math.round(logoImg.naturalHeight * scale));
+  const lx = Math.round(logoEl.x + (logoEl.w - dw) / 2);
+  const ly = Math.round(logoEl.y - minY + (maxLogoH - dh) / 2);
+  const logoBits = logoToMonoBits(logoImg, dw, dh);
+
+  const bits = new Uint8Array(width * canvasH);
+  for (let y = 0; y < canvasH; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = y * width + x;
+      const idx = p * 4;
+      if (textRgba[idx + 3] > 80) {
+        const lum =
+          0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
+        bits[p] = lum < 192 ? 1 : 0;
+      } else if (logoBits) {
+        const bx = x - lx;
+        const by = y - ly;
+        if (bx >= 0 && bx < dw && by >= 0 && by < dh) {
+          bits[p] = logoBits[by * dw + bx];
+        }
+      }
+    }
+  }
+
+  return encodeMonoBitsToEscPos(bits, width, canvasH, 128);
+}
+
+/**
+ * Fast, razor-sharp hybrid native ESC/POS builder:
+ * Prints logo (or compact side-by-side logo+brand header) as crisp 1-bit dots,
+ * and EVERY text section as native printer hardware fonts (~10x faster & razor sharp).
+ */
+function buildFastHybridEscPosBytes(
+  ticket: Ticket,
+  config: ThermalReceiptConfig,
+  logoImg: HTMLImageElement | null
+): Uint8Array {
+  const bytes: number[] = [];
+  const payment = getTicketPaymentSummary(ticket);
+  const summary = getTicketSummary(ticket);
+  const showClient = config.showCliente && ticket.mostrarClienteEnTicket !== false;
+  const hasLogo = Boolean(logoImg) && config.logoSource !== 'none';
+
+  const setAlign = (align: 'left' | 'center' | 'right') => {
+    bytes.push(0x1b, 0x61, align === 'center' ? 0x01 : align === 'right' ? 0x02 : 0x00);
+  };
+  const setBold = (on: boolean) => bytes.push(0x1b, 0x45, on ? 0x01 : 0x00);
+  const setUnderline = (on: boolean) => bytes.push(0x1b, 0x2d, on ? 0x01 : 0x00);
+  const setFontB = (on: boolean) => bytes.push(0x1b, 0x4d, on ? 0x01 : 0x00);
+  const setSize = (n: number) => bytes.push(0x1d, 0x21, n); // 0x00 normal, 0x01 2xH, 0x11 2xWH
+  const resetTextStyle = () => {
+    setSize(0x00);
+    setBold(false);
+    setUnderline(false);
+    setFontB(false);
+    setAlign('left');
+  };
+  const pushLine = (text = '') => {
+    bytes.push(...encodeCp850(text), 0x0a);
+  };
+
+  // Initialize printer & CP850
+  bytes.push(0x1b, 0x40); // ESC @
+  bytes.push(0x1b, 0x74, 0x02); // ESC t 2 (CP850)
+
+  const visible = getVisibleFreeElements(config, hasLogo, showClient).sort(
+    (a, b) => a.y - b.y || a.x - b.x
+  );
+
+  // Detect side-by-side header pair (logo overlapping vertically with brand/contact)
+  const logoEl = visible.find((e) => e.kind === 'logo');
+  const consumed = new Set<string>();
+  const sideHeaderEls: ThermalFreeElement[] = [];
+
+  if (logoEl && logoImg) {
+    const logoH = logoEl.h ?? Math.round(config.logoMaxHeightPx * 1.25);
+    const logoBottom = logoEl.y + logoH;
+    for (const el of visible) {
+      if (el.id === logoEl.id) continue;
+      if (el.kind !== 'brand' && el.kind !== 'contact') continue;
+      const overlapsY = el.y < logoBottom - 8 && el.y + 80 > logoEl.y + 8;
+      const sideBySideX =
+        el.x >= logoEl.x + logoEl.w - 16 || el.x + el.w <= logoEl.x + 16;
+      if (overlapsY && sideBySideX) {
+        sideHeaderEls.push(el);
+        consumed.add(el.id);
+      }
+    }
+  }
+
+  for (const el of visible) {
+    if (consumed.has(el.id)) continue;
+
+    if (el.kind === 'logo' && logoImg) {
+      const headerBytes = renderCompactHeaderEscPos(el, sideHeaderEls, config, logoImg);
+      if (headerBytes.length > 0) {
+        bytes.push(...headerBytes);
+      }
+      resetTextStyle();
+      continue;
+    }
+
+    const typo = resolveElementTypography(el, config);
+    const fmt = (s: string) => (typo.uppercase ? s.toUpperCase() : s);
+    const useFontB = el.kind !== 'brand' && el.kind !== 'totals' && typo.fontSizePt <= 8.5;
+    const cols = useFontB ? 42 : PAPER_COLS;
+
+    switch (el.kind) {
+      case 'brand': {
+        const title = fmt(config.brandTitle.trim());
+        if (!title) break;
+        setAlign(typo.align);
+        setBold(typo.isBold);
+        setUnderline(typo.underline);
+        const isLarge = typo.fontSizePt >= 16;
+        const isMedium = typo.fontSizePt >= 12.5;
+        setSize(isLarge ? 0x11 : isMedium ? 0x01 : 0x00);
+        const wrapW = isLarge ? 16 : PAPER_COLS;
+        for (const line of wrapColumns(title, wrapW)) {
+          pushLine(line);
+        }
+        resetTextStyle();
+        break;
+      }
+
+      case 'contact': {
+        const lines = [
+          config.locationText.trim(),
+          config.instagramText.trim(),
+          config.phoneText.trim(),
+        ].filter(Boolean);
+        if (lines.length === 0) break;
+        setAlign(typo.align);
+        setBold(typo.isBold);
+        setUnderline(typo.underline);
+        setFontB(useFontB);
+        for (const raw of lines) {
+          for (const line of wrapColumns(fmt(raw), cols)) {
+            pushLine(line);
+          }
+        }
+        resetTextStyle();
+        break;
+      }
+
+      case 'customNote': {
+        const raw = config.customHeaderNote.trim();
+        if (!raw) break;
+        setAlign(typo.align);
+        setBold(typo.isBold);
+        setUnderline(typo.underline);
+        setFontB(useFontB);
+        for (const part of raw.split(/\r?\n/)) {
+          for (const line of wrapColumns(fmt(part), cols)) {
+            pushLine(line);
+          }
+        }
+        resetTextStyle();
+        break;
+      }
+
+      case 'text': {
+        const raw = (el.text || '').trim();
+        if (!raw) break;
+        setAlign(typo.align);
+        setBold(typo.isBold);
+        setUnderline(typo.underline);
+        const isLarge = typo.fontSizePt >= 17;
+        const isTall = typo.fontSizePt >= 13;
+        if (isLarge) {
+          setFontB(false);
+          setSize(0x11);
+        } else if (isTall) {
+          setFontB(false);
+          setSize(0x01);
+        } else {
+          setSize(0x00);
+          setFontB(typo.fontSizePt <= 9);
+        }
+        const wrapW = isLarge ? 16 : typo.fontSizePt <= 9 ? 42 : PAPER_COLS;
+        for (const part of raw.split(/\r?\n/)) {
+          for (const line of wrapColumns(fmt(part), wrapW)) {
+            pushLine(line);
+          }
+        }
+        resetTextStyle();
+        break;
+      }
+
+      case 'line': {
+        setAlign('center');
+        setSize(0x00);
+        setBold(el.lineStyle === 'solid');
+        const ch = el.lineStyle === 'double' ? '=' : el.lineStyle === 'solid' ? '_' : '-';
+        const dashCols = Math.max(8, Math.round((el.w / THERMAL_CANVAS_WIDTH) * PAPER_COLS));
+        pushLine(ch.repeat(Math.min(PAPER_COLS, dashCols)));
+        resetTextStyle();
+        break;
+      }
+
+      case 'metadata': {
+        const rows: Array<[string, string]> = [
+          ...(config.showFolio
+            ? [[config.labelFolio || 'Folio:', ticket.folio] as [string, string]]
+            : []),
+          ...(config.showFecha
+            ? [[config.labelFecha || 'Fecha:', formatDateShort(ticket.fecha)] as [string, string]]
+            : []),
+          ...(showClient
+            ? [[config.labelCliente || 'Cliente:', ticket.clienteNombre] as [string, string]]
+            : []),
+          ...(config.showRuta
+            ? [[config.labelRuta || 'Ruta:', ticket.ruta] as [string, string]]
+            : []),
+        ];
+        if (rows.length === 0) break;
+        setFontB(useFontB);
+        setUnderline(typo.underline);
+        if (config.metadataLayout === 'two-columns') {
+          setAlign('left');
+          setBold(el.fontWeight === 'bold');
+          for (const [k, v] of rows) {
+            pushLine(formatTwoColumns(fmt(k), fmt(v), cols));
+          }
+        } else {
+          setAlign(typo.align);
+          setBold(typo.isBold);
+          for (const [k, v] of rows) {
+            for (const line of wrapColumns(fmt(`${k} ${v}`), cols)) {
+              pushLine(line);
+            }
+          }
+        }
+        resetTextStyle();
+        break;
+      }
+
+      case 'items': {
+        setAlign('left');
+        setFontB(useFontB);
+        setUnderline(typo.underline);
+        for (const it of ticket.items) {
+          const tipo = getTicketItemTipo(it);
+          const badge = getTicketItemBadgeLabel(it);
+          const title = tipo !== 'Venta' ? `${it.productoNombre} [${badge}]` : it.productoNombre;
+          setBold(el.fontWeight !== 'normal');
+          for (const line of wrapColumns(fmt(title), cols)) {
+            pushLine(line);
+          }
+          const unitStr =
+            tipo === 'Cortesía' || tipo === 'Cambio'
+              ? '$0.00'
+              : formatCurrency(it.precioUnitario);
+          const subStr =
+            tipo === 'Devolución'
+              ? `-${formatCurrency(Math.abs(it.subtotal))}`
+              : formatCurrency(it.subtotal);
+          setBold(el.fontWeight === 'bold');
+          pushLine(formatTwoColumns(fmt(`${it.cantidad} x ${unitStr}`), fmt(subStr), cols));
+          if (it.motivo) {
+            setBold(false);
+            for (const line of wrapColumns(fmt(`(${it.motivo})`), cols)) {
+              pushLine(line);
+            }
+          }
+        }
+        resetTextStyle();
+        break;
+      }
+
+      case 'totals': {
+        setAlign('left');
+        setUnderline(typo.underline);
+        if (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0) {
+          setBold(el.fontWeight === 'bold');
+          pushLine(formatTwoColumns(fmt('Subtotal:'), formatCurrency(summary.subtotalBruto)));
+          if (summary.devolucionesMonto > 0) {
+            pushLine(
+              formatTwoColumns(
+                fmt('Devoluciones:'),
+                `-${formatCurrency(summary.devolucionesMonto)}`
+              )
+            );
+          }
+          if (summary.descuentoMonto > 0) {
+            const dLabel =
+              summary.descuentoTipo === 'porcentaje' && summary.descuentoValor > 0
+                ? `Desc. (${summary.descuentoValor}%):`
+                : 'Descuento:';
+            pushLine(
+              formatTwoColumns(fmt(dLabel), `-${formatCurrency(summary.descuentoMonto)}`)
+            );
+          }
+        }
+        setBold(el.fontWeight === 'bold');
+        pushLine(formatTwoColumns(fmt(config.labelPiezas || 'Piezas:'), String(ticket.totalPiezas)));
+
+        setBold(el.fontWeight !== 'normal');
+        setSize(config.totalsScale === 'large' || typo.fontSizePt >= 12 ? 0x01 : 0x00);
+        pushLine(
+          formatTwoColumns(
+            fmt(config.labelTotal || 'TOTAL:'),
+            formatCurrency(ticket.totalImporte)
+          )
+        );
+        setSize(0x00);
+
+        if (config.showPaymentDetails) {
+          setBold(el.fontWeight !== 'normal');
+          pushLine(fmt(`Pago: ${payment.estadoPago} (${payment.metodoPago})`));
+          if (payment.saldoPendiente > 0) {
+            setBold(el.fontWeight === 'bold');
+            pushLine(fmt(`Abonado: ${formatCurrency(payment.montoPagado)}`));
+            setBold(el.fontWeight !== 'normal');
+            pushLine(fmt(`Saldo pend.: ${formatCurrency(payment.saldoPendiente)}`));
+          }
+        }
+        resetTextStyle();
+        break;
+      }
+
+      case 'footer': {
+        const main = config.footerText.trim();
+        const sub = config.footerSubtext.trim();
+        if (!main && !sub) break;
+        setAlign(typo.align);
+        setFontB(useFontB);
+        setUnderline(typo.underline);
+        if (main) {
+          setBold(el.fontWeight !== 'normal');
+          for (const line of wrapColumns(fmt(main), cols)) {
+            pushLine(line);
+          }
+        }
+        if (sub) {
+          setBold(el.fontWeight === 'bold');
+          for (const part of sub.split(/\r?\n/)) {
+            for (const line of wrapColumns(fmt(part), cols)) {
+              pushLine(line);
+            }
+          }
+        }
+        resetTextStyle();
+        break;
+      }
+    }
+  }
+
+  bytes.push(0x0a, 0x1b, 0x64, 0x04); // feed 4 lines
+  bytes.push(0x1d, 0x56, 0x42, 0x00); // partial cut (safe no-op if unsupported)
+  return new Uint8Array(bytes);
 }
 
 export async function buildTicketEscPosBytes(
   ticket: Ticket,
-  logoUrl?: string
+  logoUrlOrConfig?: string | ThermalReceiptConfig,
+  appLogoUrl?: string
 ): Promise<Uint8Array> {
-  const payment = getTicketPaymentSummary(ticket);
-  const summary = getTicketSummary(ticket);
-  const showClient = ticket.mostrarClienteEnTicket !== false;
+  const config: ThermalReceiptConfig =
+    typeof logoUrlOrConfig === 'object' && logoUrlOrConfig
+      ? normalizeThermalTemplate(logoUrlOrConfig)
+      : loadThermalTemplate();
+  const fallbackAppLogo =
+    typeof logoUrlOrConfig === 'string' && logoUrlOrConfig !== THERMAL_LOGO_PATH
+      ? logoUrlOrConfig
+      : appLogoUrl;
 
-  const bytes: number[] = [];
-  const pushLine = (text = '') => {
-    bytes.push(...encodeCp850(text), 0x0a);
-  };
-  const setAlign = (align: 0 | 1 | 2) => bytes.push(0x1b, 0x61, align);
-  const setBold = (on: boolean) => bytes.push(0x1b, 0x45, on ? 1 : 0);
-  const setDoubleHeight = (on: boolean) => bytes.push(0x1d, 0x21, on ? 0x01 : 0x00);
-
-  // Initialize printer & select CP850 codepage
-  bytes.push(0x1b, 0x40); // ESC @
-  bytes.push(0x1b, 0x74, 0x02); // ESC t 2 (PC850 Multilingual)
-
-  // Raster logo + "Productos Astorga" lockup (or plain text fallback)
-  const headerRaster = await buildHeaderRasterEscPos(logoUrl);
-  if (headerRaster.length > 0) {
-    bytes.push(...headerRaster);
-  } else {
-    setAlign(1);
-    setBold(true);
-    pushLine(BUSINESS_BRANDING.name);
-    setBold(false);
+  let logoImg: HTMLImageElement | null = null;
+  const targetLogoSrc = resolveThermalLogoPath(config, fallbackAppLogo);
+  if (targetLogoSrc && typeof document !== 'undefined') {
+    const resolvedSrc = await resolveLogoDataUrl(targetLogoSrc);
+    logoImg =
+      (await loadBitmapImage(resolvedSrc)) ||
+      (resolvedSrc !== THERMAL_LOGO_PATH ? await loadBitmapImage(THERMAL_LOGO_PATH) : null);
   }
 
-  setAlign(1);
-  setBold(false);
-  pushLine(BUSINESS_BRANDING.location);
-  pushLine(`IG: ${BUSINESS_BRANDING.instagram}`);
-  pushLine(`Cel/WA: ${BUSINESS_BRANDING.phone}`);
-
-  setAlign(0);
-  pushLine('-'.repeat(PAPER_COLS));
-
-  setBold(true);
-  pushLine(formatTwoColumns('Folio:', ticket.folio));
-  setBold(false);
-  pushLine(formatTwoColumns('Fecha:', formatDateShort(ticket.fecha)));
-  if (showClient) {
-    for (const line of wrapColumns(`Cliente: ${ticket.clienteNombre}`)) {
-      pushLine(line);
-    }
-  }
-  for (const line of wrapColumns(`Ruta: ${ticket.ruta}`)) {
-    pushLine(line);
+  // Default: fast razor-sharp native ESC/POS text + crisp cropped logo/header bitmap
+  if (config.bluetoothPrintMode !== 'design') {
+    return buildFastHybridEscPosBytes(ticket, config, logoImg);
   }
 
-  pushLine('-'.repeat(PAPER_COLS));
-
-  for (const it of ticket.items) {
-    const tipo = getTicketItemTipo(it);
-    const title =
-      tipo !== 'Venta' ? `${it.productoNombre} [${tipo}]` : it.productoNombre;
-    setBold(true);
-    for (const line of wrapColumns(title)) {
-      pushLine(line);
-    }
-    setBold(false);
-
-    const unitStr =
-      tipo === 'Cortesía' || tipo === 'Cambio'
-        ? '$0.00'
-        : formatCurrency(it.precioUnitario);
-    const subStr =
-      tipo === 'Devolución'
-        ? `-${formatCurrency(Math.abs(it.subtotal))}`
-        : formatCurrency(it.subtotal);
-
-    pushLine(formatTwoColumns(`${it.cantidad} x ${unitStr}`, subStr));
-    if (it.motivo) {
-      for (const line of wrapColumns(`  (${it.motivo})`)) {
-        pushLine(line);
-      }
+  // Optional full-page graphic mode (for overlaid custom text directly on top of logo)
+  if (typeof document !== 'undefined') {
+    const rendered = renderThermalFreeformForEscPos(ticket, config, logoImg);
+    if (rendered) {
+      const bytes: number[] = [0x1b, 0x40, 0x1b, 0x74, 0x02];
+      bytes.push(...encodeRasterBandsEscPos(rendered, 128));
+      bytes.push(0x0a, 0x1b, 0x64, 0x04);
+      bytes.push(0x1d, 0x56, 0x42, 0x00);
+      return new Uint8Array(bytes);
     }
   }
 
-  pushLine('-'.repeat(PAPER_COLS));
-
-  if (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0) {
-    pushLine(formatTwoColumns('Subtotal:', formatCurrency(summary.subtotalBruto)));
-    if (summary.devolucionesMonto > 0) {
-      pushLine(
-        formatTwoColumns('Devoluciones:', `-${formatCurrency(summary.devolucionesMonto)}`)
-      );
-    }
-    if (summary.descuentoMonto > 0) {
-      const descLabel =
-        summary.descuentoTipo === 'porcentaje' && summary.descuentoValor > 0
-          ? `Desc. (${summary.descuentoValor}%):`
-          : 'Descuento:';
-      pushLine(formatTwoColumns(descLabel, `-${formatCurrency(summary.descuentoMonto)}`));
-    }
-  }
-
-  pushLine(formatTwoColumns('Piezas:', String(ticket.totalPiezas)));
-  setBold(true);
-  setDoubleHeight(true);
-  pushLine(formatTwoColumns('TOTAL:', formatCurrency(ticket.totalImporte)));
-  setDoubleHeight(false);
-  setBold(false);
-
-  pushLine(`Pago: ${payment.estadoPago} (${payment.metodoPago})`);
-  if (payment.saldoPendiente > 0) {
-    pushLine(formatTwoColumns('Abonado:', formatCurrency(payment.montoPagado)));
-    setBold(true);
-    pushLine(
-      formatTwoColumns('Saldo pend.:', formatCurrency(payment.saldoPendiente))
-    );
-    setBold(false);
-  }
-
-  pushLine('-'.repeat(PAPER_COLS));
-  setAlign(1);
-  pushLine('¡Gracias por su preferencia!');
-
-  // Feed paper & partial cut (safe no-op on mini printers without cutter)
-  bytes.push(0x1b, 0x64, 0x04); // ESC d 4
-  bytes.push(0x1d, 0x56, 0x42, 0x00); // GS V 66 0
-
-  return new Uint8Array(bytes);
+  return buildFastHybridEscPosBytes(ticket, config, logoImg);
 }
 
 export async function printTicketBluetooth(
   ticket: Ticket,
   logoUrl?: string,
-  options?: { forceSelectDevice?: boolean }
+  options?: { forceSelectDevice?: boolean; thermalConfig?: ThermalReceiptConfig }
 ): Promise<string> {
   const printerName = await connectBluetoothPrinter(Boolean(options?.forceSelectDevice));
   if (!activeCharacteristic) {
     throw new Error('No se pudo abrir el canal de escritura hacia la impresora Bluetooth.');
   }
 
-  const escPosBytes = await buildTicketEscPosBytes(ticket, logoUrl);
+  const escPosBytes = await buildTicketEscPosBytes(
+    ticket,
+    options?.thermalConfig || loadThermalTemplate(),
+    logoUrl
+  );
   try {
     await sendEscPosBuffer(activeCharacteristic, escPosBytes);
   } catch (err) {

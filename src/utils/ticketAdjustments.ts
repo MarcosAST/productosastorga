@@ -22,6 +22,17 @@ export function getTicketItemTipo(item: Pick<TicketItem, 'tipoItem' | 'subtotal'
   return 'Venta';
 }
 
+export function getTicketItemBadgeLabel(
+  item: Pick<TicketItem, 'tipoItem' | 'subtotal' | 'cambioRol'>
+): string {
+  const tipo = getTicketItemTipo(item);
+  if (tipo === 'Cambio') {
+    if (item.cambioRol === 'recibido') return 'Cambio · Recibe';
+    if (item.cambioRol === 'entregado') return 'Cambio · Entrega';
+  }
+  return tipo;
+}
+
 export function normalizeTicketItem(item: TicketItem): TicketItem {
   const tipoItem = getTicketItemTipo(item);
   const cantidad = Math.max(0, Number(item.cantidad) || 0);
@@ -40,11 +51,21 @@ export function normalizeTicketItem(item: TicketItem): TicketItem {
   if (tipoItem !== 'Venta') {
     clean.tipoItem = tipoItem;
   }
-  if (tipoItem === 'Devolución' || tipoItem === 'Cambio') {
+  if (tipoItem === 'Cambio') {
+    if (item.cambioRol === 'recibido' || item.cambioRol === 'entregado') {
+      clean.cambioRol = item.cambioRol;
+    }
+    const valUnit = Number(item.cambioValorUnitario);
+    if (Number.isFinite(valUnit) && valUnit >= 0) {
+      clean.cambioValorUnitario = roundMoney(valUnit);
+    }
+    if (item.cambioRol !== 'entregado') {
+      clean.regresarInventario =
+        item.regresarInventario !== undefined ? Boolean(item.regresarInventario) : false;
+    }
+  } else if (tipoItem === 'Devolución') {
     clean.regresarInventario =
-      item.regresarInventario !== undefined
-        ? Boolean(item.regresarInventario)
-        : tipoItem === 'Devolución';
+      item.regresarInventario !== undefined ? Boolean(item.regresarInventario) : true;
   }
   if (item.motivo && item.motivo.trim()) {
     clean.motivo = item.motivo.trim();
@@ -72,6 +93,7 @@ export interface TicketComputedTotals {
   piezasVenta: number;
   piezasCortesia: number;
   piezasCambio: number;
+  piezasCambioRecibido: number;
   piezasDevolucion: number;
   piezasEntregadas: number;
   totalPiezas: number;
@@ -99,6 +121,7 @@ export function computeTicketTotals(
   let piezasVenta = 0;
   let piezasCortesia = 0;
   let piezasCambio = 0;
+  let piezasCambioRecibido = 0;
   let piezasDevolucion = 0;
   let subtotalVentas = 0;
   let devolucionesMonto = 0;
@@ -109,7 +132,11 @@ export function computeTicketTotals(
     if (tipo === 'Cortesía') {
       piezasCortesia += qty;
     } else if (tipo === 'Cambio') {
-      piezasCambio += qty;
+      if (it.cambioRol === 'recibido') {
+        piezasCambioRecibido += qty;
+      } else {
+        piezasCambio += qty;
+      }
     } else if (tipo === 'Devolución') {
       piezasDevolucion += qty;
       devolucionesMonto += Math.abs(Number(it.subtotal) || 0);
@@ -150,6 +177,7 @@ export function computeTicketTotals(
   const hasAdjustments =
     piezasCortesia > 0 ||
     piezasCambio > 0 ||
+    piezasCambioRecibido > 0 ||
     piezasDevolucion > 0 ||
     descuentoMonto > 0;
 
@@ -157,6 +185,7 @@ export function computeTicketTotals(
     piezasVenta,
     piezasCortesia,
     piezasCambio,
+    piezasCambioRecibido,
     piezasDevolucion,
     piezasEntregadas,
     totalPiezas,
@@ -209,6 +238,16 @@ export function formatTicketItemDetalle(it: TicketItem): string {
     return `${it.cantidad}x ${it.productoNombre} [Cortesía $0.00]`;
   }
   if (tipo === 'Cambio') {
+    const valRef =
+      it.cambioValorUnitario && it.cambioValorUnitario > 0
+        ? ` ref $${roundMoney(it.cantidad * it.cambioValorUnitario).toFixed(2)}`
+        : '';
+    if (it.cambioRol === 'recibido') {
+      return `${it.cantidad}x ${it.productoNombre} [Cambio recibe${valRef} $0.00]`;
+    }
+    if (it.cambioRol === 'entregado') {
+      return `${it.cantidad}x ${it.productoNombre} [Cambio entrega${valRef} $0.00]`;
+    }
     return `${it.cantidad}x ${it.productoNombre} [Cambio $0.00]`;
   }
   if (tipo === 'Devolución') {
@@ -295,23 +334,55 @@ export function computeTicketGeneralInventoryEffects(
         noteSuffix: it.motivo ? `(${it.motivo})` : undefined,
       });
     } else if (tipo === 'Cambio') {
-      // Replacement piece goes out from warehouse; if returned piece is damaged (default), net sellable stock decreases
-      const delta = it.regresarInventario ? 0 : -it.cantidad;
-      if (delta !== 0) {
+      if (it.cambioRol === 'recibido') {
+        const delta = it.regresarInventario ? it.cantidad : 0;
+        if (delta !== 0) {
+          stockDeltas.push({
+            productoId: it.productoId,
+            productoNombre: it.productoNombre,
+            delta,
+          });
+        }
+        pushGroup('Cambio cliente', {
+          productoId: it.productoId,
+          productoNombre: it.productoNombre,
+          delta,
+          noteSuffix: it.regresarInventario
+            ? `Cambio recibe pieza apta (reingresa +${it.cantidad})`
+            : `Cambio recibe pieza dañada/merma${it.motivo ? `: ${it.motivo}` : ''}`,
+        });
+      } else if (it.cambioRol === 'entregado') {
+        const delta = -it.cantidad;
         stockDeltas.push({
           productoId: it.productoId,
           productoNombre: it.productoNombre,
           delta,
         });
+        pushGroup('Cambio cliente', {
+          productoId: it.productoId,
+          productoNombre: it.productoNombre,
+          delta,
+          noteSuffix: `Cambio entrega producto equivalente${it.motivo ? `: ${it.motivo}` : ''}`,
+        });
+      } else {
+        // Replacement piece goes out from warehouse; if returned piece is damaged (default), net sellable stock decreases
+        const delta = it.regresarInventario ? 0 : -it.cantidad;
+        if (delta !== 0) {
+          stockDeltas.push({
+            productoId: it.productoId,
+            productoNombre: it.productoNombre,
+            delta,
+          });
+        }
+        pushGroup('Cambio cliente', {
+          productoId: it.productoId,
+          productoNombre: it.productoNombre,
+          delta,
+          noteSuffix: it.regresarInventario
+            ? 'Cambio mano a mano (pieza apta)'
+            : `Cambio por pieza dañada/merma${it.motivo ? `: ${it.motivo}` : ''}`,
+        });
       }
-      pushGroup('Cambio cliente', {
-        productoId: it.productoId,
-        productoNombre: it.productoNombre,
-        delta,
-        noteSuffix: it.regresarInventario
-          ? 'Cambio mano a mano (pieza apta)'
-          : `Cambio por pieza dañada/merma${it.motivo ? `: ${it.motivo}` : ''}`,
-      });
     } else if (tipo === 'Devolución') {
       if (it.regresarInventario !== false) {
         stockDeltas.push({
@@ -355,6 +426,12 @@ export function getTicketJornadaSoldDelta(item: TicketItem): number {
     return qty;
   }
   if (tipo === 'Cambio') {
+    if (item.cambioRol === 'recibido') {
+      return item.regresarInventario ? -qty : 0;
+    }
+    if (item.cambioRol === 'entregado') {
+      return qty;
+    }
     return item.regresarInventario ? 0 : qty;
   }
   // Devolución

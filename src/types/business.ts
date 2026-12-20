@@ -42,6 +42,7 @@ export interface Cliente {
 }
 
 export type TicketItemTipo = 'Venta' | 'Cortesía' | 'Devolución' | 'Cambio';
+export type CambioRol = 'recibido' | 'entregado';
 export type DescuentoTipo = 'monto' | 'porcentaje';
 
 export interface TicketItem {
@@ -53,6 +54,8 @@ export interface TicketItem {
   tipoItem?: TicketItemTipo;
   regresarInventario?: boolean;
   motivo?: string;
+  cambioRol?: CambioRol;
+  cambioValorUnitario?: number;
 }
 
 export interface Ticket {
@@ -324,4 +327,5 @@ export type AppModule =
   | 'egresos'
   | 'finanzas'
   | 'costos'
+  | 'plantilla-nota'
   | 'reportes';

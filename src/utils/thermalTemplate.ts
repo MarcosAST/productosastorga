@@ -137,6 +137,8 @@ export interface ThermalReceiptConfig {
   noteOffsetY: number;
   /** Optional subtle snap-to-guides toggle (false = pure 1px raw freedom) */
   snapToGuides: boolean;
+  /** Bluetooth ESC/POS mode: 'fast' uses crisp native printer fonts + cropped logo; 'design' sends full-ticket raster */
+  bluetoothPrintMode: 'fast' | 'design';
   /** Free pixel-positioned elements (core blocks + custom text boxes + divider lines) */
   freeElements: ThermalFreeElement[];
   /** Kept for legacy compatibility / backup viewers */
@@ -536,6 +538,7 @@ export const DEFAULT_THERMAL_TEMPLATE: ThermalReceiptConfig = {
   noteOffsetX: 0,
   noteOffsetY: 0,
   snapToGuides: false,
+  bluetoothPrintMode: 'fast',
   freeElements: cloneElements(DEFAULT_FREE_ELEMENTS),
   layoutRows: DEFAULT_LAYOUT_ROWS.map((r) => ({ ...r, blocks: [...r.blocks] })),
   blockOrder: [...ALL_THERMAL_BLOCKS],
@@ -1669,6 +1672,7 @@ export function normalizeThermalTemplate(
       clamp(Number(src.noteOffsetY), -100, 100, DEFAULT_THERMAL_TEMPLATE.noteOffsetY)
     ),
     snapToGuides: Boolean(src.snapToGuides),
+    bluetoothPrintMode: src.bluetoothPrintMode === 'design' ? 'design' : 'fast',
     freeElements,
     layoutRows,
     blockOrder,

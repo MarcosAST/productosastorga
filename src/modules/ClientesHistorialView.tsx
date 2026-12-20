@@ -27,7 +27,7 @@ import {
   normalizeText,
 } from '../utils/formatters';
 import { computeClienteSaldoPendiente, getTicketPaymentSummary } from '../utils/paymentHelpers';
-import { getTicketItemTipo, getTicketSummary } from '../utils/ticketAdjustments';
+import { getTicketItemBadgeLabel, getTicketItemTipo, getTicketSummary } from '../utils/ticketAdjustments';
 import {
   buildGoogleMapsUrl,
   buildWhatsAppClientUrl,
@@ -772,10 +772,12 @@ export const ClientesHistorialView: React.FC<ClientesHistorialViewProps> = ({
                                               ? 'bg-red-50 text-red-700'
                                               : tipo === 'Cortesía'
                                               ? 'bg-emerald-50 text-emerald-700'
+                                              : it.cambioRol === 'recibido'
+                                              ? 'bg-amber-50 text-amber-800'
                                               : 'bg-sky-50 text-sky-700'
                                           }`}
                                         >
-                                          {tipo}
+                                          {getTicketItemBadgeLabel(it)}
                                         </span>
                                       )}
                                     </span>
