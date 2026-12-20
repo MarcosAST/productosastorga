@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   Calculator,
   Calendar,
+  LayoutTemplate,
 } from 'lucide-react';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { AppModule, BusinessDataset } from '../types/business';
@@ -115,6 +116,13 @@ const MENU_ITEMS: {
     title: 'Costos por producto',
     description: 'Calcula materiales, gas, tiempo de elaboración y mano de obra',
     icon: Calculator,
+    accent: 'bg-[#FAF6F0] text-[#4A2511]',
+  },
+  {
+    id: 'plantilla-nota',
+    title: 'Diseño de nota 58mm',
+    description: 'Personaliza tipo y tamaño de letra, imagen, textos fijos y acomodo base',
+    icon: LayoutTemplate,
     accent: 'bg-[#FAF6F0] text-[#4A2511]',
   },
   {
