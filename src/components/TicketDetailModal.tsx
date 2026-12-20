@@ -66,13 +66,6 @@ import {
   subscribeBluetoothPrinterState,
 } from '../utils/bluetoothPrinter';
 import { DEFAULT_LOGO_PATH, THERMAL_LOGO_PATH } from '../utils/themeManager';
-import {
-  loadThermalTemplate,
-  resolveThermalLogoPath,
-  subscribeThermalTemplate,
-  ThermalReceiptConfig,
-} from '../utils/thermalTemplate';
-import { ThermalReceiptPaper } from './ThermalReceiptPaper';
 import { PendingMutation } from './ConfirmMutationModal';
 
 interface TicketDetailModalProps {
@@ -140,9 +133,6 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const [btPrinterName, setBtPrinterName] = useState<string | null>(() =>
     getConnectedBluetoothPrinterName()
   );
-  const [thermalConfig, setThermalConfig] = useState<ThermalReceiptConfig>(() =>
-    loadThermalTemplate()
-  );
   const [resolvedLogoSrc, setResolvedLogoSrc] = useState<string>(
     logoUrl || DEFAULT_LOGO_PATH
   );
@@ -155,34 +145,24 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   }, []);
 
   useEffect(() => {
-    return subscribeThermalTemplate(setThermalConfig);
-  }, []);
-
-  const targetThermalLogo = resolveThermalLogoPath(thermalConfig, logoUrl);
-
-  useEffect(() => {
     let active = true;
     resolveLogoDataUrl(logoUrl).then((dataUrl) => {
       if (active && dataUrl) {
         setResolvedLogoSrc(dataUrl);
       }
     });
-    if (targetThermalLogo) {
-      prepareCrispThermalLogoDataUrl(targetThermalLogo, 960, {
-        contrast: thermalConfig.logoContrast,
-        mode: thermalConfig.logoRenderMode,
-      }).then((dataUrl) => {
-        if (active && dataUrl) {
-          setResolvedThermalLogoSrc(dataUrl);
-        }
-      });
-    } else {
-      setResolvedThermalLogoSrc('');
-    }
+    prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960, {
+      contrast: 150,
+      mode: 'auto',
+    }).then((dataUrl) => {
+      if (active && dataUrl) {
+        setResolvedThermalLogoSrc(dataUrl);
+      }
+    });
     return () => {
       active = false;
     };
-  }, [logoUrl, targetThermalLogo, thermalConfig.logoContrast, thermalConfig.logoRenderMode]);
+  }, [logoUrl]);
 
   useEffect(() => {
     if (!ticket) return;
@@ -258,14 +238,12 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
   const triggerPrintWithMode = async (mode: 'thermal' | 'standard') => {
     if (mode === 'thermal') {
-      if (targetThermalLogo) {
-        const ensuredThermal = await prepareCrispThermalLogoDataUrl(targetThermalLogo, 960, {
-          contrast: thermalConfig.logoContrast,
-          mode: thermalConfig.logoRenderMode,
-        });
-        if (ensuredThermal && ensuredThermal !== resolvedThermalLogoSrc) {
-          setResolvedThermalLogoSrc(ensuredThermal);
-        }
+      const ensuredThermal = await prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960, {
+        contrast: 150,
+        mode: 'auto',
+      });
+      if (ensuredThermal && ensuredThermal !== resolvedThermalLogoSrc) {
+        setResolvedThermalLogoSrc(ensuredThermal);
       }
     } else {
       const ensured = await resolveLogoDataUrl(logoUrl);
@@ -340,9 +318,8 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setIsPrintingBt(true);
     setShareFeedback('');
     try {
-      const printerName = await printTicketBluetooth(ticket, logoUrl, {
+      const printerName = await printTicketBluetooth(ticket, THERMAL_LOGO_PATH, {
         forceSelectDevice,
-        thermalConfig,
       });
       setShareFeedbackType('ok');
       setShareFeedback(`Ticket enviado por Bluetooth a ${printerName}.`);
@@ -362,7 +339,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setIsGeneratingPng(true);
     setShareFeedback('');
     try {
-      const mode = await shareThermal58mmPng(ticket, thermalConfig, logoUrl);
+      const mode = await shareThermal58mmPng(ticket, THERMAL_LOGO_PATH);
       setShareFeedbackType('ok');
       setShareFeedback(
         mode === 'shared'
@@ -713,18 +690,153 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       : 'bg-red-50 text-red-700 border-red-200';
 
   const effectiveLogo = resolvedLogoSrc || logoUrl || DEFAULT_LOGO_PATH;
-  const effectiveThermalLogo = targetThermalLogo
-    ? resolvedThermalLogoSrc || targetThermalLogo
-    : '';
+  const effectiveThermalLogo = resolvedThermalLogoSrc || THERMAL_LOGO_PATH;
+  const showClientOnThermal = ticket.mostrarClienteEnTicket !== false;
 
   const thermalPortal = createPortal(
-    <div className="thermal-receipt-only" aria-hidden="true">
-      <ThermalReceiptPaper
-        ticket={ticket}
-        config={thermalConfig}
-        logoSrc={effectiveThermalLogo}
-        mode="print"
-      />
+    <div
+      className="thermal-receipt-only"
+      aria-hidden="true"
+      style={{
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: '10.5px',
+        lineHeight: 1.32,
+        color: '#000000',
+        backgroundColor: '#FFFFFF',
+      }}
+    >
+      <div style={{ textAlign: 'center', marginBottom: 6 }}>
+        <img
+          src={effectiveThermalLogo}
+          alt={BUSINESS_BRANDING.name}
+          style={{
+            maxWidth: '42mm',
+            maxHeight: '22mm',
+            margin: '0 auto 4px auto',
+            display: 'block',
+            objectFit: 'contain',
+          }}
+        />
+        <div style={{ fontWeight: 800, fontSize: '12px', letterSpacing: '0.02em' }}>
+          {BUSINESS_BRANDING.name.toUpperCase()}
+        </div>
+        <div>{BUSINESS_BRANDING.location}</div>
+        <div>IG: {BUSINESS_BRANDING.instagram}</div>
+        <div>Tel: {BUSINESS_BRANDING.phone}</div>
+      </div>
+
+      <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
+
+      <div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+          <span>Folio:</span>
+          <span>{ticket.folio}</span>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>Fecha:</span>
+          <span>{formatDateShort(ticket.fecha)}</span>
+        </div>
+        {showClientOnThermal && (
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+            <span>Cliente:</span>
+            <span style={{ textAlign: 'right' }}>{ticket.clienteNombre}</span>
+          </div>
+        )}
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>Ruta:</span>
+          <span>{ticket.ruta}</span>
+        </div>
+      </div>
+
+      <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
+
+      <div>
+        {ticket.items.map((it, idx) => {
+          const tipo = getTicketItemTipo(it);
+          const badge = getTicketItemBadgeLabel(it);
+          const isFree = tipo === 'Cortesía' || tipo === 'Cambio';
+          const isDev = tipo === 'Devolución';
+          return (
+            <div key={idx} style={{ marginBottom: 4 }}>
+              <div style={{ fontWeight: 700 }}>
+                {tipo !== 'Venta' ? `${it.productoNombre} [${badge}]` : it.productoNombre}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>
+                  {it.cantidad} x {isFree ? '$0.00' : formatCurrency(it.precioUnitario)}
+                </span>
+                <span style={{ fontWeight: 700 }}>
+                  {isDev
+                    ? `-${formatCurrency(Math.abs(it.subtotal))}`
+                    : formatCurrency(it.subtotal)}
+                </span>
+              </div>
+              {it.motivo && <div style={{ fontSize: '9.5px' }}>({it.motivo})</div>}
+            </div>
+          );
+        })}
+      </div>
+
+      <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
+
+      {(ticketSummary.devolucionesMonto > 0 || ticketSummary.descuentoMonto > 0) && (
+        <div style={{ marginBottom: 3 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>Subtotal:</span>
+            <span>{formatCurrency(ticketSummary.subtotalBruto)}</span>
+          </div>
+          {ticketSummary.devolucionesMonto > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>Devoluciones:</span>
+              <span>-{formatCurrency(ticketSummary.devolucionesMonto)}</span>
+            </div>
+          )}
+          {ticketSummary.descuentoMonto > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>
+                {ticketSummary.descuentoTipo === 'porcentaje' && ticketSummary.descuentoValor > 0
+                  ? `Desc. (${ticketSummary.descuentoValor}%):`
+                  : 'Descuento:'}
+              </span>
+              <span>-{formatCurrency(ticketSummary.descuentoMonto)}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <span>Piezas:</span>
+        <span>{ticket.totalPiezas}</span>
+      </div>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          fontWeight: 800,
+          fontSize: '13.5px',
+          marginTop: 2,
+          marginBottom: 4,
+        }}
+      >
+        <span>TOTAL:</span>
+        <span>{formatCurrency(ticket.totalImporte)}</span>
+      </div>
+      <div style={{ fontWeight: 700 }}>
+        Pago: {payment.estadoPago} ({payment.metodoPago})
+      </div>
+      {payment.saldoPendiente > 0 && (
+        <>
+          <div>Abonado: {formatCurrency(payment.montoPagado)}</div>
+          <div style={{ fontWeight: 800 }}>
+            Saldo pend.: {formatCurrency(payment.saldoPendiente)}
+          </div>
+        </>
+      )}
+
+      <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
+      <div style={{ textAlign: 'center', fontWeight: 700, paddingBottom: 8 }}>
+        ¡Gracias por su compra!
+      </div>
     </div>,
     document.body
   );

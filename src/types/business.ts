@@ -327,5 +327,4 @@ export type AppModule =
   | 'egresos'
   | 'finanzas'
   | 'costos'
-  | 'plantilla-nota'
   | 'reportes';

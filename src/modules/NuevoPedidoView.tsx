@@ -1259,7 +1259,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                 setIsPrintingBt(true);
                 setBtFeedback(null);
                 try {
-                  const name = await printTicketBluetooth(synced, logoUrl);
+                  const name = await printTicketBluetooth(synced);
                   setBtFeedback({
                     type: 'ok',
                     msg: `Ticket enviado por Bluetooth a ${name}.`,
@@ -1306,7 +1306,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                     type="button"
                     onClick={async () => {
                       try {
-                        const mode = await shareThermal58mmPng(synced, undefined, logoUrl);
+                        const mode = await shareThermal58mmPng(synced);
                         setBtFeedback({
                           type: 'ok',
                           msg:

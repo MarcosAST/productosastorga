@@ -25,7 +25,6 @@ import {
   Truck,
   Sparkles,
   Calculator,
-  LayoutTemplate,
 } from 'lucide-react';
 import {
   AppModule,
@@ -136,12 +135,6 @@ import {
   AppSettingsBackupPayload,
   parseSettingsBackupJson,
 } from './utils/ticketShare';
-import {
-  loadThermalTemplate,
-  saveThermalTemplate,
-  subscribeThermalTemplate,
-  ThermalReceiptConfig,
-} from './utils/thermalTemplate';
 import { applyAbonoToTicket } from './utils/paymentHelpers';
 import {
   InventoryDelta,
@@ -168,7 +161,6 @@ import { IngresosRutasView } from './modules/IngresosRutasView';
 import { EgresosView } from './modules/EgresosView';
 import { FinanzasView } from './modules/FinanzasView';
 import { CostosView } from './modules/CostosView';
-import { PlantillaNotaView } from './modules/PlantillaNotaView';
 import { ReportesGraficasView } from './modules/ReportesGraficasView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAUpdate } from './hooks/usePWAUpdate';
@@ -208,7 +200,6 @@ const NAV_ITEMS: {
   { id: 'egresos', label: 'Egresos y gastos', shortLabel: 'Egresos', icon: Receipt },
   { id: 'finanzas', label: 'Finanzas y sueldos', shortLabel: 'Finanzas', icon: Wallet },
   { id: 'costos', label: 'Costos por producto', shortLabel: 'Costos', icon: Calculator },
-  { id: 'plantilla-nota', label: 'Diseño de nota 58mm', shortLabel: 'Nota', icon: LayoutTemplate },
   { id: 'reportes', label: 'Reportes y gráficas', shortLabel: 'Reportes', icon: BarChart3 },
 ];
 
@@ -334,17 +325,10 @@ export default function App() {
     loadCustomCharts()
   );
   const [showAppearanceModal, setShowAppearanceModal] = useState(false);
-  const [thermalTemplate, setThermalTemplate] = useState<ThermalReceiptConfig>(() =>
-    loadThermalTemplate()
-  );
 
   // Ticket detail / edit modal
   const [viewingTicket, setViewingTicket] = useState<Ticket | null>(null);
   const [viewingTicketEditMode, setViewingTicketEditMode] = useState(false);
-
-  useEffect(() => {
-    return subscribeThermalTemplate(setThermalTemplate);
-  }, []);
 
   const openTicketModal = (ticket: Ticket, editMode = false) => {
     setViewingTicket(ticket);
@@ -404,17 +388,6 @@ export default function App() {
     const compressedLogo = forGoogleSheet
       ? await compressLogoForSheetSync(logoUrl, 42000)
       : logoUrl;
-    let templateForBackup = thermalTemplate;
-    if (forGoogleSheet && thermalTemplate.customLogoDataUrl) {
-      const compressedThermal = await compressLogoForSheetSync(
-        thermalTemplate.customLogoDataUrl,
-        36000
-      );
-      templateForBackup = {
-        ...thermalTemplate,
-        customLogoDataUrl: compressedThermal,
-      };
-    }
     return {
       version: 1,
       updatedAt: new Date().toISOString(),
@@ -423,7 +396,6 @@ export default function App() {
       customThemes,
       customCharts,
       logoUrl: compressedLogo,
-      thermalTemplate: templateForBackup,
     };
   };
 
@@ -450,10 +422,6 @@ export default function App() {
     if (payload.logoUrl) {
       saveCustomLogo(payload.logoUrl);
       setLogoUrl(payload.logoUrl);
-    }
-    if (payload.thermalTemplate) {
-      const savedTpl = saveThermalTemplate(payload.thermalTemplate);
-      setThermalTemplate(savedTpl);
     }
   };
 
@@ -4230,13 +4198,6 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'plantilla-nota' && (
-            <PlantillaNotaView
-              appLogoUrl={logoUrl}
-              onTemplateSaved={setThermalTemplate}
-            />
-          )}
-
           {activeModule === 'reportes' && (
             <ReportesGraficasView
               dataset={dataset}
@@ -4487,8 +4448,6 @@ export default function App() {
         onDeleteCustomTheme={handleDeleteCustomTheme}
         customCharts={customCharts}
         canCloudSync={Boolean(spreadsheetId) && !effectiveOffline && hasGoogleToken}
-        thermalTemplate={thermalTemplate}
-        onOpenThermalEditor={() => setActiveModule('plantilla-nota')}
         onSaveConfigToSheet={handleSaveConfigToSheet}
         onLoadConfigFromSheet={handleLoadConfigFromSheet}
         onApplySettingsBackup={handleApplySettingsBackup}

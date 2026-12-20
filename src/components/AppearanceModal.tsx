@@ -15,7 +15,6 @@ import {
   CloudDownload,
   Download,
   FileUp,
-  Printer,
 } from 'lucide-react';
 import {
   AppTheme,
@@ -30,7 +29,6 @@ import {
   downloadSettingsBackupJson,
   parseSettingsBackupJson,
 } from '../utils/ticketShare';
-import { ThermalReceiptConfig } from '../utils/thermalTemplate';
 
 interface AppearanceModalProps {
   isOpen: boolean;
@@ -47,8 +45,6 @@ interface AppearanceModalProps {
   onDeleteCustomTheme: (id: string) => void;
   customCharts: CustomChartConfig[];
   canCloudSync: boolean;
-  thermalTemplate?: ThermalReceiptConfig;
-  onOpenThermalEditor?: () => void;
   onSaveConfigToSheet: () => Promise<void>;
   onLoadConfigFromSheet: () => Promise<AppSettingsBackupPayload | null>;
   onApplySettingsBackup: (payload: AppSettingsBackupPayload) => void;
@@ -95,8 +91,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   onDeleteCustomTheme,
   customCharts,
   canCloudSync,
-  thermalTemplate,
-  onOpenThermalEditor,
   onSaveConfigToSheet,
   onLoadConfigFromSheet,
   onApplySettingsBackup,
@@ -201,7 +195,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
       customThemes,
       customCharts,
       logoUrl,
-      thermalTemplate,
     });
     setSyncMessage('Archivo de respaldo .json descargado.');
   };
@@ -457,32 +450,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               </div>
             </div>
           </section>
-
-          {/* 58mm Thermal Receipt Editor trigger */}
-          {onOpenThermalEditor && (
-            <section className="space-y-2.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-[#1F1A17]">
-                <Printer className="w-4 h-4 text-[var(--theme-primary)]" />
-                <span>Diseño de nota impresa 58mm</span>
-              </div>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-[#E7E3DC] bg-[#FAF8F5] p-4">
-                <p className="text-xs text-[#6E6259]">
-                  Modifica la estructura base de tus notas de 58 mm (tipo y tamaño de letra, imagen, textos fijos y acomodo de bloques) para todos los pedidos nuevos.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenThermalEditor();
-                  }}
-                  className="min-h-[40px] shrink-0 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--theme-primary)] px-4 text-xs font-semibold text-white hover:bg-[var(--theme-primary-hover)] whitespace-nowrap"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Ir a Diseño de nota</span>
-                </button>
-              </div>
-            </section>
-          )}
 
           {/* Respaldo y sincronización entre dispositivos */}
           <section className="space-y-3">

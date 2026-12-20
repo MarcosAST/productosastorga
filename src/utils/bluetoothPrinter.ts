@@ -8,24 +8,13 @@ import {
 } from './ticketAdjustments';
 import {
   applyUnsharpMask,
+  BUSINESS_BRANDING,
   drawCrispImage,
   getTrimmedLogoCanvas,
-  renderThermalFreeformForEscPos,
   resolveLogoDataUrl,
   ThermalLogoEnhanceOptions,
 } from './ticketShare';
 import { THERMAL_LOGO_PATH } from './themeManager';
-import {
-  getThermalFontCanvasStack,
-  getVisibleFreeElements,
-  loadThermalTemplate,
-  normalizeThermalTemplate,
-  resolveElementTypography,
-  resolveThermalLogoPath,
-  THERMAL_CANVAS_WIDTH,
-  ThermalFreeElement,
-  ThermalReceiptConfig,
-} from './thermalTemplate';
 
 /**
  * Direct Web Bluetooth ESC/POS thermal printing utility for 58mm portable printers
@@ -658,552 +647,158 @@ function encodeMonoBitsToEscPos(
   return out;
 }
 
-function encodeRasterBandsEscPos(
-  rendered: NonNullable<ReturnType<typeof renderThermalFreeformForEscPos>>,
-  config: ThermalReceiptConfig,
-  bandHeight = 128
-): number[] {
-  const { width, height, textRgba, logoPlacement } = rendered;
-  const logoBits = logoPlacement
-    ? logoToMonoBits(logoPlacement.img, logoPlacement.w, logoPlacement.h, {
-        contrast: config.logoContrast,
-        mode: config.logoRenderMode,
-      })
-    : null;
-
-  const bits = new Uint8Array(width * height);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const p = y * width + x;
-      const idx = p * 4;
-      const alpha = textRgba[idx + 3];
-
-      if (alpha > 80) {
-        const lum =
-          0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
-        bits[p] = lum < 192 ? 1 : 0;
-      } else if (logoPlacement && logoBits) {
-        const lx = x - logoPlacement.x;
-        const ly = y - logoPlacement.y;
-        if (lx >= 0 && lx < logoPlacement.w && ly >= 0 && ly < logoPlacement.h) {
-          bits[p] = logoBits[ly * logoPlacement.w + lx];
-        }
-      }
-    }
-  }
-
-  return encodeMonoBitsToEscPos(bits, width, height, bandHeight);
-}
-
 /**
- * Render ONLY the top compact header band (logo + any side-by-side brand/contact)
- * as a crisp 384-dot bitmap, so body text stays blazing-fast native ESC/POS fonts.
+ * Classic, ultra-fast native ESC/POS 58mm ticket builder:
+ * Prints the auto-trimmed sharpened logo as a compact 1-bit bitmap and all text
+ * using the printer's razor-sharp native hardware fonts.
  */
-function renderCompactHeaderEscPos(
-  logoEl: ThermalFreeElement,
-  sideEls: ThermalFreeElement[],
-  config: ThermalReceiptConfig,
-  logoImg: HTMLImageElement
-): number[] {
-  if (typeof document === 'undefined' || logoImg.naturalWidth <= 0) return [];
-  const width = THERMAL_CANVAS_WIDTH;
-  const maxLogoH = logoEl.h ?? Math.round(config.logoMaxHeightPx * 1.25);
-
-  const minY = Math.min(logoEl.y, ...sideEls.map((e) => e.y));
-  const estHeight = Math.max(
-    logoEl.y - minY + maxLogoH,
-    ...sideEls.map((e) => e.y - minY + (e.kind === 'brand' ? 120 : 96))
-  );
-  const canvasH = Math.max(40, Math.min(340, Math.ceil(estHeight + 8)));
-
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = canvasH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return [];
-  ctx.clearRect(0, 0, width, canvasH);
-
-  // Draw side-by-side text elements (brand / contact) cleanly
-  const drawWrapped = (el: ThermalFreeElement, rawLines: string[]) => {
-    const typo = resolveElementTypography(el, config);
-    const fontStack = getThermalFontCanvasStack(typo.fontFamily);
-    const px = Math.round(typo.fontPx);
-    const weight = typo.isBold ? 800 : 600;
-    ctx.font = `${typo.fontStyleCss === 'italic' ? 'italic ' : ''}${weight} ${px}px ${fontStack}`;
-    ctx.fillStyle = '#000000';
-    ctx.textAlign =
-      typo.align === 'left' ? 'left' : typo.align === 'right' ? 'right' : 'center';
-    const xPos =
-      typo.align === 'left'
-        ? el.x
-        : typo.align === 'right'
-        ? el.x + el.w
-        : el.x + el.w / 2;
-    const step = Math.round(px * typo.lineHeight);
-    let yy = el.y - minY + px * 0.9;
-
-    const allLines: string[] = [];
-    for (const raw of rawLines) {
-      const txt = typo.uppercase ? raw.toUpperCase() : raw;
-      if (el.kind === 'brand' && el.w < 210) {
-        allLines.push(...txt.split(/\s+/).filter(Boolean));
-      } else {
-        const words = txt.split(/\s+/).filter(Boolean);
-        let cur = '';
-        for (const w of words) {
-          const test = cur ? `${cur} ${w}` : w;
-          if (ctx.measureText(test).width > el.w && cur) {
-            allLines.push(cur);
-            cur = w;
-          } else {
-            cur = test;
-          }
-        }
-        if (cur) allLines.push(cur);
-      }
-    }
-
-    for (const line of allLines) {
-      if (yy <= canvasH - 2) {
-        ctx.fillText(line, xPos, yy);
-      }
-      yy += step;
-    }
-  };
-
-  for (const el of sideEls) {
-    if (el.kind === 'brand' && config.brandTitle.trim()) {
-      drawWrapped(el, [config.brandTitle.trim()]);
-    } else if (el.kind === 'contact') {
-      drawWrapped(
-        el,
-        [config.locationText.trim(), config.instagramText.trim(), config.phoneText.trim()].filter(
-          Boolean
-        )
-      );
-    }
-  }
-
-  const textRgba = ctx.getImageData(0, 0, width, canvasH).data;
-
-  // Compute logo placement inside canvas using auto-trimmed bounds for maximum dot sharpness
-  const trimmed = getTrimmedLogoCanvas(logoImg, 2);
-  const scale = Math.min(logoEl.w / trimmed.width, maxLogoH / trimmed.height);
-  const dw = Math.max(16, Math.round(trimmed.width * scale));
-  const dh = Math.max(16, Math.round(trimmed.height * scale));
-  const lx = Math.round(logoEl.x + (logoEl.w - dw) / 2);
-  const ly = Math.round(logoEl.y - minY + (maxLogoH - dh) / 2);
-  const logoBits = logoToMonoBits(logoImg, dw, dh, {
-    contrast: config.logoContrast,
-    mode: config.logoRenderMode,
-  });
-
-  const bits = new Uint8Array(width * canvasH);
-  for (let y = 0; y < canvasH; y++) {
-    for (let x = 0; x < width; x++) {
-      const p = y * width + x;
-      const idx = p * 4;
-      if (textRgba[idx + 3] > 80) {
-        const lum =
-          0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
-        bits[p] = lum < 192 ? 1 : 0;
-      } else if (logoBits) {
-        const bx = x - lx;
-        const by = y - ly;
-        if (bx >= 0 && bx < dw && by >= 0 && by < dh) {
-          bits[p] = logoBits[by * dw + bx];
-        }
-      }
-    }
-  }
-
-  return encodeMonoBitsToEscPos(bits, width, canvasH, 128);
-}
-
-/**
- * Fast, razor-sharp hybrid native ESC/POS builder:
- * Prints logo (or compact side-by-side logo+brand header) as crisp 1-bit dots,
- * and EVERY text section as native printer hardware fonts (~10x faster & razor sharp).
- */
-function buildFastHybridEscPosBytes(
+export async function buildTicketEscPosBytes(
   ticket: Ticket,
-  config: ThermalReceiptConfig,
-  logoImg: HTMLImageElement | null
-): Uint8Array {
+  logoUrl = THERMAL_LOGO_PATH
+): Promise<Uint8Array> {
   const bytes: number[] = [];
   const payment = getTicketPaymentSummary(ticket);
   const summary = getTicketSummary(ticket);
-  const showClient = config.showCliente && ticket.mostrarClienteEnTicket !== false;
-  const hasLogo = Boolean(logoImg) && config.logoSource !== 'none';
+  const showClient = ticket.mostrarClienteEnTicket !== false;
 
   const setAlign = (align: 'left' | 'center' | 'right') => {
     bytes.push(0x1b, 0x61, align === 'center' ? 0x01 : align === 'right' ? 0x02 : 0x00);
   };
   const setBold = (on: boolean) => bytes.push(0x1b, 0x45, on ? 0x01 : 0x00);
-  const setUnderline = (on: boolean) => bytes.push(0x1b, 0x2d, on ? 0x01 : 0x00);
-  const setFontB = (on: boolean) => bytes.push(0x1b, 0x4d, on ? 0x01 : 0x00);
   const setSize = (n: number) => bytes.push(0x1d, 0x21, n); // 0x00 normal, 0x01 2xH, 0x11 2xWH
-  const resetTextStyle = () => {
-    setSize(0x00);
-    setBold(false);
-    setUnderline(false);
-    setFontB(false);
-    setAlign('left');
-  };
   const pushLine = (text = '') => {
     bytes.push(...encodeCp850(text), 0x0a);
   };
+  const pushDivider = () => pushLine('-'.repeat(PAPER_COLS));
 
   // Initialize printer & CP850
   bytes.push(0x1b, 0x40); // ESC @
   bytes.push(0x1b, 0x74, 0x02); // ESC t 2 (CP850)
 
-  const visible = getVisibleFreeElements(config, hasLogo, showClient).sort(
-    (a, b) => a.y - b.y || a.x - b.x
-  );
-
-  // Detect side-by-side header pair (logo overlapping vertically with brand/contact)
-  const logoEl = visible.find((e) => e.kind === 'logo');
-  const consumed = new Set<string>();
-  const sideHeaderEls: ThermalFreeElement[] = [];
-
-  if (logoEl && logoImg) {
-    const logoH = logoEl.h ?? Math.round(config.logoMaxHeightPx * 1.25);
-    const logoBottom = logoEl.y + logoH;
-    for (const el of visible) {
-      if (el.id === logoEl.id) continue;
-      if (el.kind !== 'brand' && el.kind !== 'contact') continue;
-      const overlapsY = el.y < logoBottom - 8 && el.y + 80 > logoEl.y + 8;
-      const sideBySideX =
-        el.x >= logoEl.x + logoEl.w - 16 || el.x + el.w <= logoEl.x + 16;
-      if (overlapsY && sideBySideX) {
-        sideHeaderEls.push(el);
-        consumed.add(el.id);
+  // Crisp auto-trimmed logo bitmap
+  if (logoUrl && typeof document !== 'undefined') {
+    const resolvedSrc = await resolveLogoDataUrl(logoUrl);
+    const logoImg =
+      (await loadBitmapImage(resolvedSrc)) ||
+      (resolvedSrc !== THERMAL_LOGO_PATH ? await loadBitmapImage(THERMAL_LOGO_PATH) : null);
+    if (logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0) {
+      const trimmed = getTrimmedLogoCanvas(logoImg, 2);
+      const scale = Math.min(264 / trimmed.width, 136 / trimmed.height);
+      const dw = Math.max(24, Math.round(trimmed.width * scale));
+      const dh = Math.max(24, Math.round(trimmed.height * scale));
+      const logoBits = logoToMonoBits(logoImg, dw, dh, { contrast: 150, mode: 'auto' });
+      if (logoBits) {
+        bytes.push(...encodeMonoBitsToEscPos(logoBits, dw, dh, 128));
       }
     }
   }
 
-  for (const el of visible) {
-    if (consumed.has(el.id)) continue;
+  // Brand header
+  setAlign('center');
+  setBold(true);
+  setSize(0x01);
+  pushLine(BUSINESS_BRANDING.name.toUpperCase());
+  setSize(0x00);
+  setBold(false);
+  pushLine(BUSINESS_BRANDING.location);
+  pushLine(`Instagram: ${BUSINESS_BRANDING.instagram}`);
+  pushLine(`Tel: ${BUSINESS_BRANDING.phone}`);
+  setAlign('left');
+  pushDivider();
 
-    if (el.kind === 'logo' && logoImg) {
-      const headerBytes = renderCompactHeaderEscPos(el, sideHeaderEls, config, logoImg);
-      if (headerBytes.length > 0) {
-        bytes.push(...headerBytes);
-      }
-      resetTextStyle();
-      continue;
+  // Metadata
+  setBold(true);
+  pushLine(formatTwoColumns('Folio:', ticket.folio));
+  setBold(false);
+  pushLine(formatTwoColumns('Fecha:', formatDateShort(ticket.fecha)));
+  if (showClient) {
+    pushLine(formatTwoColumns('Cliente:', ticket.clienteNombre));
+  }
+  pushLine(formatTwoColumns('Ruta:', ticket.ruta));
+  pushDivider();
+
+  // Line items
+  for (const it of ticket.items) {
+    const tipo = getTicketItemTipo(it);
+    const badge = getTicketItemBadgeLabel(it);
+    const title = tipo !== 'Venta' ? `${it.productoNombre} [${badge}]` : it.productoNombre;
+    setBold(true);
+    for (const line of wrapColumns(title)) {
+      pushLine(line);
     }
-
-    const typo = resolveElementTypography(el, config);
-    const fmt = (s: string) => (typo.uppercase ? s.toUpperCase() : s);
-    const useFontB = el.kind !== 'brand' && el.kind !== 'totals' && typo.fontSizePt <= 8.5;
-    const cols = useFontB ? 42 : PAPER_COLS;
-
-    switch (el.kind) {
-      case 'brand': {
-        const title = fmt(config.brandTitle.trim());
-        if (!title) break;
-        setAlign(typo.align);
-        setBold(typo.isBold);
-        setUnderline(typo.underline);
-        const isLarge = typo.fontSizePt >= 16;
-        const isMedium = typo.fontSizePt >= 12.5;
-        setSize(isLarge ? 0x11 : isMedium ? 0x01 : 0x00);
-        const wrapW = isLarge ? 16 : PAPER_COLS;
-        for (const line of wrapColumns(title, wrapW)) {
-          pushLine(line);
-        }
-        resetTextStyle();
-        break;
-      }
-
-      case 'contact': {
-        const lines = [
-          config.locationText.trim(),
-          config.instagramText.trim(),
-          config.phoneText.trim(),
-        ].filter(Boolean);
-        if (lines.length === 0) break;
-        setAlign(typo.align);
-        setBold(typo.isBold);
-        setUnderline(typo.underline);
-        setFontB(useFontB);
-        for (const raw of lines) {
-          for (const line of wrapColumns(fmt(raw), cols)) {
-            pushLine(line);
-          }
-        }
-        resetTextStyle();
-        break;
-      }
-
-      case 'customNote': {
-        const raw = config.customHeaderNote.trim();
-        if (!raw) break;
-        setAlign(typo.align);
-        setBold(typo.isBold);
-        setUnderline(typo.underline);
-        setFontB(useFontB);
-        for (const part of raw.split(/\r?\n/)) {
-          for (const line of wrapColumns(fmt(part), cols)) {
-            pushLine(line);
-          }
-        }
-        resetTextStyle();
-        break;
-      }
-
-      case 'text': {
-        const raw = (el.text || '').trim();
-        if (!raw) break;
-        setAlign(typo.align);
-        setBold(typo.isBold);
-        setUnderline(typo.underline);
-        const isLarge = typo.fontSizePt >= 17;
-        const isTall = typo.fontSizePt >= 13;
-        if (isLarge) {
-          setFontB(false);
-          setSize(0x11);
-        } else if (isTall) {
-          setFontB(false);
-          setSize(0x01);
-        } else {
-          setSize(0x00);
-          setFontB(typo.fontSizePt <= 9);
-        }
-        const wrapW = isLarge ? 16 : typo.fontSizePt <= 9 ? 42 : PAPER_COLS;
-        for (const part of raw.split(/\r?\n/)) {
-          for (const line of wrapColumns(fmt(part), wrapW)) {
-            pushLine(line);
-          }
-        }
-        resetTextStyle();
-        break;
-      }
-
-      case 'line': {
-        setAlign('center');
-        setSize(0x00);
-        setBold(el.lineStyle === 'solid');
-        const ch = el.lineStyle === 'double' ? '=' : el.lineStyle === 'solid' ? '_' : '-';
-        const dashCols = Math.max(8, Math.round((el.w / THERMAL_CANVAS_WIDTH) * PAPER_COLS));
-        pushLine(ch.repeat(Math.min(PAPER_COLS, dashCols)));
-        resetTextStyle();
-        break;
-      }
-
-      case 'metadata': {
-        const rows: Array<[string, string]> = [
-          ...(config.showFolio
-            ? [[config.labelFolio || 'Folio:', ticket.folio] as [string, string]]
-            : []),
-          ...(config.showFecha
-            ? [[config.labelFecha || 'Fecha:', formatDateShort(ticket.fecha)] as [string, string]]
-            : []),
-          ...(showClient
-            ? [[config.labelCliente || 'Cliente:', ticket.clienteNombre] as [string, string]]
-            : []),
-          ...(config.showRuta
-            ? [[config.labelRuta || 'Ruta:', ticket.ruta] as [string, string]]
-            : []),
-        ];
-        if (rows.length === 0) break;
-        setFontB(useFontB);
-        setUnderline(typo.underline);
-        if (config.metadataLayout === 'two-columns') {
-          setAlign('left');
-          setBold(el.fontWeight === 'bold');
-          for (const [k, v] of rows) {
-            pushLine(formatTwoColumns(fmt(k), fmt(v), cols));
-          }
-        } else {
-          setAlign(typo.align);
-          setBold(typo.isBold);
-          for (const [k, v] of rows) {
-            for (const line of wrapColumns(fmt(`${k} ${v}`), cols)) {
-              pushLine(line);
-            }
-          }
-        }
-        resetTextStyle();
-        break;
-      }
-
-      case 'items': {
-        setAlign('left');
-        setFontB(useFontB);
-        setUnderline(typo.underline);
-        for (const it of ticket.items) {
-          const tipo = getTicketItemTipo(it);
-          const badge = getTicketItemBadgeLabel(it);
-          const title = tipo !== 'Venta' ? `${it.productoNombre} [${badge}]` : it.productoNombre;
-          setBold(el.fontWeight !== 'normal');
-          for (const line of wrapColumns(fmt(title), cols)) {
-            pushLine(line);
-          }
-          const unitStr =
-            tipo === 'Cortesía' || tipo === 'Cambio'
-              ? '$0.00'
-              : formatCurrency(it.precioUnitario);
-          const subStr =
-            tipo === 'Devolución'
-              ? `-${formatCurrency(Math.abs(it.subtotal))}`
-              : formatCurrency(it.subtotal);
-          setBold(el.fontWeight === 'bold');
-          pushLine(formatTwoColumns(fmt(`${it.cantidad} x ${unitStr}`), fmt(subStr), cols));
-          if (it.motivo) {
-            setBold(false);
-            for (const line of wrapColumns(fmt(`(${it.motivo})`), cols)) {
-              pushLine(line);
-            }
-          }
-        }
-        resetTextStyle();
-        break;
-      }
-
-      case 'totals': {
-        setAlign('left');
-        setUnderline(typo.underline);
-        if (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0) {
-          setBold(el.fontWeight === 'bold');
-          pushLine(formatTwoColumns(fmt('Subtotal:'), formatCurrency(summary.subtotalBruto)));
-          if (summary.devolucionesMonto > 0) {
-            pushLine(
-              formatTwoColumns(
-                fmt('Devoluciones:'),
-                `-${formatCurrency(summary.devolucionesMonto)}`
-              )
-            );
-          }
-          if (summary.descuentoMonto > 0) {
-            const dLabel =
-              summary.descuentoTipo === 'porcentaje' && summary.descuentoValor > 0
-                ? `Desc. (${summary.descuentoValor}%):`
-                : 'Descuento:';
-            pushLine(
-              formatTwoColumns(fmt(dLabel), `-${formatCurrency(summary.descuentoMonto)}`)
-            );
-          }
-        }
-        setBold(el.fontWeight === 'bold');
-        pushLine(formatTwoColumns(fmt(config.labelPiezas || 'Piezas:'), String(ticket.totalPiezas)));
-
-        setBold(el.fontWeight !== 'normal');
-        setSize(config.totalsScale === 'large' || typo.fontSizePt >= 12 ? 0x01 : 0x00);
-        pushLine(
-          formatTwoColumns(
-            fmt(config.labelTotal || 'TOTAL:'),
-            formatCurrency(ticket.totalImporte)
-          )
-        );
-        setSize(0x00);
-
-        if (config.showPaymentDetails) {
-          setBold(el.fontWeight !== 'normal');
-          pushLine(fmt(`Pago: ${payment.estadoPago} (${payment.metodoPago})`));
-          if (payment.saldoPendiente > 0) {
-            setBold(el.fontWeight === 'bold');
-            pushLine(fmt(`Abonado: ${formatCurrency(payment.montoPagado)}`));
-            setBold(el.fontWeight !== 'normal');
-            pushLine(fmt(`Saldo pend.: ${formatCurrency(payment.saldoPendiente)}`));
-          }
-        }
-        resetTextStyle();
-        break;
-      }
-
-      case 'footer': {
-        const main = config.footerText.trim();
-        const sub = config.footerSubtext.trim();
-        if (!main && !sub) break;
-        setAlign(typo.align);
-        setFontB(useFontB);
-        setUnderline(typo.underline);
-        if (main) {
-          setBold(el.fontWeight !== 'normal');
-          for (const line of wrapColumns(fmt(main), cols)) {
-            pushLine(line);
-          }
-        }
-        if (sub) {
-          setBold(el.fontWeight === 'bold');
-          for (const part of sub.split(/\r?\n/)) {
-            for (const line of wrapColumns(fmt(part), cols)) {
-              pushLine(line);
-            }
-          }
-        }
-        resetTextStyle();
-        break;
+    setBold(false);
+    const unitStr =
+      tipo === 'Cortesía' || tipo === 'Cambio'
+        ? '$0.00'
+        : formatCurrency(it.precioUnitario);
+    const subStr =
+      tipo === 'Devolución'
+        ? `-${formatCurrency(Math.abs(it.subtotal))}`
+        : formatCurrency(it.subtotal);
+    pushLine(formatTwoColumns(`${it.cantidad} x ${unitStr}`, subStr));
+    if (it.motivo) {
+      for (const line of wrapColumns(`(${it.motivo})`)) {
+        pushLine(line);
       }
     }
   }
+  pushDivider();
+
+  // Adjustments & totals
+  if (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0) {
+    pushLine(formatTwoColumns('Subtotal:', formatCurrency(summary.subtotalBruto)));
+    if (summary.devolucionesMonto > 0) {
+      pushLine(
+        formatTwoColumns('Devoluciones:', `-${formatCurrency(summary.devolucionesMonto)}`)
+      );
+    }
+    if (summary.descuentoMonto > 0) {
+      const dLabel =
+        summary.descuentoTipo === 'porcentaje' && summary.descuentoValor > 0
+          ? `Desc. (${summary.descuentoValor}%):`
+          : 'Descuento:';
+      pushLine(formatTwoColumns(dLabel, `-${formatCurrency(summary.descuentoMonto)}`));
+    }
+  }
+  pushLine(formatTwoColumns('Piezas:', String(ticket.totalPiezas)));
+
+  setBold(true);
+  setSize(0x01);
+  pushLine(formatTwoColumns('TOTAL:', formatCurrency(ticket.totalImporte)));
+  setSize(0x00);
+
+  pushLine(`Pago: ${payment.estadoPago} (${payment.metodoPago})`);
+  if (payment.saldoPendiente > 0) {
+    setBold(false);
+    pushLine(`Abonado: ${formatCurrency(payment.montoPagado)}`);
+    setBold(true);
+    pushLine(`Saldo pend.: ${formatCurrency(payment.saldoPendiente)}`);
+  }
+  setBold(false);
+
+  pushDivider();
+  setAlign('center');
+  setBold(true);
+  pushLine('Gracias por su compra!');
+  setBold(false);
+  setAlign('left');
 
   bytes.push(0x0a, 0x1b, 0x64, 0x04); // feed 4 lines
   bytes.push(0x1d, 0x56, 0x42, 0x00); // partial cut (safe no-op if unsupported)
   return new Uint8Array(bytes);
 }
 
-export async function buildTicketEscPosBytes(
-  ticket: Ticket,
-  logoUrlOrConfig?: string | ThermalReceiptConfig,
-  appLogoUrl?: string
-): Promise<Uint8Array> {
-  const config: ThermalReceiptConfig =
-    typeof logoUrlOrConfig === 'object' && logoUrlOrConfig
-      ? normalizeThermalTemplate(logoUrlOrConfig)
-      : loadThermalTemplate();
-  const fallbackAppLogo =
-    typeof logoUrlOrConfig === 'string' && logoUrlOrConfig !== THERMAL_LOGO_PATH
-      ? logoUrlOrConfig
-      : appLogoUrl;
-
-  let logoImg: HTMLImageElement | null = null;
-  const targetLogoSrc = resolveThermalLogoPath(config, fallbackAppLogo);
-  if (targetLogoSrc && typeof document !== 'undefined') {
-    const resolvedSrc = await resolveLogoDataUrl(targetLogoSrc);
-    logoImg =
-      (await loadBitmapImage(resolvedSrc)) ||
-      (resolvedSrc !== THERMAL_LOGO_PATH ? await loadBitmapImage(THERMAL_LOGO_PATH) : null);
-  }
-
-  // Default: fast razor-sharp native ESC/POS text + crisp cropped logo/header bitmap
-  if (config.bluetoothPrintMode !== 'design') {
-    return buildFastHybridEscPosBytes(ticket, config, logoImg);
-  }
-
-  // Optional full-page graphic mode (for overlaid custom text directly on top of logo)
-  if (typeof document !== 'undefined') {
-    const rendered = renderThermalFreeformForEscPos(ticket, config, logoImg);
-    if (rendered) {
-      const bytes: number[] = [0x1b, 0x40, 0x1b, 0x74, 0x02];
-      bytes.push(...encodeRasterBandsEscPos(rendered, config, 128));
-      bytes.push(0x0a, 0x1b, 0x64, 0x04);
-      bytes.push(0x1d, 0x56, 0x42, 0x00);
-      return new Uint8Array(bytes);
-    }
-  }
-
-  return buildFastHybridEscPosBytes(ticket, config, logoImg);
-}
-
 export async function printTicketBluetooth(
   ticket: Ticket,
-  logoUrl?: string,
-  options?: { forceSelectDevice?: boolean; thermalConfig?: ThermalReceiptConfig }
+  logoUrl = THERMAL_LOGO_PATH,
+  options?: { forceSelectDevice?: boolean }
 ): Promise<string> {
   const printerName = await connectBluetoothPrinter(Boolean(options?.forceSelectDevice));
   if (!activeCharacteristic) {
     throw new Error('No se pudo abrir el canal de escritura hacia la impresora Bluetooth.');
   }
 
-  const escPosBytes = await buildTicketEscPosBytes(
-    ticket,
-    options?.thermalConfig || loadThermalTemplate(),
-    logoUrl
-  );
+  const escPosBytes = await buildTicketEscPosBytes(ticket, logoUrl || THERMAL_LOGO_PATH);
   try {
     await sendEscPosBuffer(activeCharacteristic, escPosBytes);
   } catch (err) {
