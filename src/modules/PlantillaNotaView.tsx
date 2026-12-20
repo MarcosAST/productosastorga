@@ -63,6 +63,7 @@ import {
   ThermalTotalsScale,
 } from '../utils/thermalTemplate';
 import { processLogoImageFile, THERMAL_LOGO_PATH } from '../utils/themeManager';
+import { prepareCrispThermalLogoDataUrl } from '../utils/ticketShare';
 import { ThermalReceiptPaper } from '../components/ThermalReceiptPaper';
 
 interface PlantillaNotaViewProps {
@@ -132,8 +133,34 @@ export const PlantillaNotaView: React.FC<PlantillaNotaViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setResolvedLogoSrc(resolveThermalLogoPath(draft, appLogoUrl));
-  }, [draft.logoSource, draft.customLogoDataUrl, appLogoUrl]);
+    const rawPath = resolveThermalLogoPath(draft, appLogoUrl);
+    if (!rawPath || draft.logoSource === 'none') {
+      setResolvedLogoSrc('');
+      return;
+    }
+    let active = true;
+    setResolvedLogoSrc((prev) => prev || rawPath);
+    const timer = window.setTimeout(() => {
+      prepareCrispThermalLogoDataUrl(rawPath, 960, {
+        contrast: draft.logoContrast,
+        mode: draft.logoRenderMode,
+      }).then((dataUrl) => {
+        if (active && dataUrl) {
+          setResolvedLogoSrc(dataUrl);
+        }
+      });
+    }, 60);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    draft.logoSource,
+    draft.customLogoDataUrl,
+    draft.logoContrast,
+    draft.logoRenderMode,
+    appLogoUrl,
+  ]);
 
   const hasUnsavedChanges = useMemo(
     () => JSON.stringify(draft) !== savedSnapshot,
@@ -740,46 +767,133 @@ export const PlantillaNotaView: React.FC<PlantillaNotaViewProps> = ({
                 </div>
 
                 {draft.logoSource !== 'none' && logoElement && (
-                  <div className="border-t border-[#EFECE6] pt-5 grid grid-cols-1 sm:grid-cols-2 gap-5">
-                    <label className="space-y-2 block">
-                      <div className="flex items-center justify-between text-xs font-semibold text-[#49403A]">
-                        <span>Ancho de la imagen</span>
-                        <span className="font-mono tabular-nums text-[#1F1A17]">
-                          {logoElement.w} px
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={40}
-                        max={THERMAL_CANVAS_WIDTH - logoElement.x}
-                        step={1}
-                        value={logoElement.w}
-                        onChange={(e) =>
-                          updateElement(logoElement.id, { w: Number(e.target.value) })
-                        }
-                        className="w-full accent-[var(--theme-primary)]"
-                      />
-                    </label>
+                  <div className="border-t border-[#EFECE6] pt-5 space-y-5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                      <label className="space-y-2 block">
+                        <div className="flex items-center justify-between text-xs font-semibold text-[#49403A]">
+                          <span>Ancho de la imagen</span>
+                          <span className="font-mono tabular-nums text-[#1F1A17]">
+                            {logoElement.w} px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={40}
+                          max={THERMAL_CANVAS_WIDTH - logoElement.x}
+                          step={1}
+                          value={logoElement.w}
+                          onChange={(e) =>
+                            updateElement(logoElement.id, { w: Number(e.target.value) })
+                          }
+                          className="w-full accent-[var(--theme-primary)]"
+                        />
+                      </label>
 
-                    <label className="space-y-2 block">
-                      <div className="flex items-center justify-between text-xs font-semibold text-[#49403A]">
-                        <span>Alto máximo de la imagen</span>
-                        <span className="font-mono tabular-nums text-[#1F1A17]">
-                          {logoElement.h ?? 140} px
-                        </span>
+                      <label className="space-y-2 block">
+                        <div className="flex items-center justify-between text-xs font-semibold text-[#49403A]">
+                          <span>Alto máximo de la imagen</span>
+                          <span className="font-mono tabular-nums text-[#1F1A17]">
+                            {logoElement.h ?? 140} px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={32}
+                          max={320}
+                          step={2}
+                          value={logoElement.h ?? 140}
+                          onChange={(e) =>
+                            updateElement(logoElement.id, { h: Number(e.target.value) })
+                          }
+                          className="w-full accent-[var(--theme-primary)]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="rounded-xl border border-[#E7E3DC] bg-[#FAF8F5] p-3.5 space-y-3.5">
+                      <div className="space-y-1">
+                        <div className="text-xs font-bold text-[#1F1A17]">
+                          Calidad y nitidez del logo (58mm)
+                        </div>
+                        <p className="text-[11px] text-[#6E6259] leading-snug">
+                          Los márgenes blancos se recortan en automático y los trazos se enfocan
+                          para aprovechar todos los puntos de la impresora térmica.
+                        </p>
                       </div>
-                      <input
-                        type="range"
-                        min={32}
-                        max={320}
-                        step={2}
-                        value={logoElement.h ?? 140}
-                        onChange={(e) =>
-                          updateElement(logoElement.id, { h: Number(e.target.value) })
-                        }
-                        className="w-full accent-[var(--theme-primary)]"
-                      />
-                    </label>
+
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[#49403A]">
+                          Estilo de impresión del logo
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'auto', label: 'Auto' },
+                              { id: 'sharp', label: 'Nítido B/N' },
+                              { id: 'dither', label: 'Sombreado' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = (draft.logoRenderMode ?? 'auto') === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => patch({ logoRenderMode: opt.id })}
+                                className={`min-h-[36px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                                  active
+                                    ? 'border-[var(--theme-primary)] bg-[var(--theme-primary)] text-white'
+                                    : 'border-[#E7E3DC] bg-white text-[#49403A] hover:bg-[#F3EFE8]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <label className="space-y-2 block">
+                        <div className="flex items-center justify-between text-xs font-semibold text-[#49403A]">
+                          <span>Oscuridad / limpieza del logo</span>
+                          <span className="font-mono tabular-nums text-[#1F1A17]">
+                            {draft.logoContrast ?? 150}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={105}
+                          max={210}
+                          step={1}
+                          value={draft.logoContrast ?? 150}
+                          onChange={(e) => patch({ logoContrast: Number(e.target.value) })}
+                          className="w-full accent-[var(--theme-primary)]"
+                        />
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {[
+                            { label: 'Limpio', value: 130 },
+                            { label: 'Nítido', value: 150 },
+                            { label: 'Fuerte', value: 175 },
+                            { label: 'Oscuro', value: 198 },
+                          ].map((preset) => {
+                            const active = (draft.logoContrast ?? 150) === preset.value;
+                            return (
+                              <button
+                                key={preset.value}
+                                type="button"
+                                onClick={() => patch({ logoContrast: preset.value })}
+                                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                  active
+                                    ? 'border-[var(--theme-primary)] bg-[var(--theme-primary)] text-white'
+                                    : 'border-[#E7E3DC] bg-white text-[#49403A] hover:bg-[#F3EFE8]'
+                                }`}
+                              >
+                                {preset.label} ({preset.value})
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </label>
+                    </div>
                   </div>
                 )}
 

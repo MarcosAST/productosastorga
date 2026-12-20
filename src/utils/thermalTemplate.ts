@@ -139,6 +139,10 @@ export interface ThermalReceiptConfig {
   snapToGuides: boolean;
   /** Bluetooth ESC/POS mode: 'fast' uses crisp native printer fonts + cropped logo; 'design' sends full-ticket raster */
   bluetoothPrintMode: 'fast' | 'design';
+  /** Logo binarization threshold for crisp thermal printing (105 = cleanest white, 210 = darkest ink) */
+  logoContrast: number;
+  /** Logo print rendering mode: 'auto' detects sketch vs photo; 'sharp' forces crisp B/W; 'dither' forces halftone */
+  logoRenderMode: 'auto' | 'sharp' | 'dither';
   /** Free pixel-positioned elements (core blocks + custom text boxes + divider lines) */
   freeElements: ThermalFreeElement[];
   /** Kept for legacy compatibility / backup viewers */
@@ -539,6 +543,8 @@ export const DEFAULT_THERMAL_TEMPLATE: ThermalReceiptConfig = {
   noteOffsetY: 0,
   snapToGuides: false,
   bluetoothPrintMode: 'fast',
+  logoContrast: 150,
+  logoRenderMode: 'auto',
   freeElements: cloneElements(DEFAULT_FREE_ELEMENTS),
   layoutRows: DEFAULT_LAYOUT_ROWS.map((r) => ({ ...r, blocks: [...r.blocks] })),
   blockOrder: [...ALL_THERMAL_BLOCKS],
@@ -1673,6 +1679,13 @@ export function normalizeThermalTemplate(
     ),
     snapToGuides: Boolean(src.snapToGuides),
     bluetoothPrintMode: src.bluetoothPrintMode === 'design' ? 'design' : 'fast',
+    logoContrast: Math.round(
+      clamp(Number(src.logoContrast), 105, 210, DEFAULT_THERMAL_TEMPLATE.logoContrast)
+    ),
+    logoRenderMode:
+      src.logoRenderMode === 'sharp' || src.logoRenderMode === 'dither'
+        ? src.logoRenderMode
+        : 'auto',
     freeElements,
     layoutRows,
     blockOrder,

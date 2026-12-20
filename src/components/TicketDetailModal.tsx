@@ -168,7 +168,10 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       }
     });
     if (targetThermalLogo) {
-      prepareCrispThermalLogoDataUrl(targetThermalLogo, 960).then((dataUrl) => {
+      prepareCrispThermalLogoDataUrl(targetThermalLogo, 960, {
+        contrast: thermalConfig.logoContrast,
+        mode: thermalConfig.logoRenderMode,
+      }).then((dataUrl) => {
         if (active && dataUrl) {
           setResolvedThermalLogoSrc(dataUrl);
         }
@@ -179,7 +182,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     return () => {
       active = false;
     };
-  }, [logoUrl, targetThermalLogo]);
+  }, [logoUrl, targetThermalLogo, thermalConfig.logoContrast, thermalConfig.logoRenderMode]);
 
   useEffect(() => {
     if (!ticket) return;
@@ -256,7 +259,10 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const triggerPrintWithMode = async (mode: 'thermal' | 'standard') => {
     if (mode === 'thermal') {
       if (targetThermalLogo) {
-        const ensuredThermal = await prepareCrispThermalLogoDataUrl(targetThermalLogo, 960);
+        const ensuredThermal = await prepareCrispThermalLogoDataUrl(targetThermalLogo, 960, {
+          contrast: thermalConfig.logoContrast,
+          mode: thermalConfig.logoRenderMode,
+        });
         if (ensuredThermal && ensuredThermal !== resolvedThermalLogoSrc) {
           setResolvedThermalLogoSrc(ensuredThermal);
         }

@@ -279,13 +279,147 @@ function wrapTextLines(
   return lines;
 }
 
+const trimmedLogoCache = new WeakMap<HTMLImageElement, HTMLCanvasElement>();
 const thermalLogoDataUrlCache = new Map<string, string>();
+
+/**
+ * Automatically trims outer white / transparent padding from a logo image so the
+ * actual artwork uses every available thermal dot (203 DPI / 384 dots wide).
+ */
+export function getTrimmedLogoCanvas(
+  img: HTMLImageElement,
+  padPx = 2
+): HTMLCanvasElement {
+  const cached = trimmedLogoCache.get(img);
+  if (cached) return cached;
+
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  const fallback = document.createElement('canvas');
+  fallback.width = Math.max(1, w);
+  fallback.height = Math.max(1, h);
+  const fCtx = fallback.getContext('2d');
+  if (!fCtx || w <= 0 || h <= 0) return fallback;
+
+  fCtx.fillStyle = '#FFFFFF';
+  fCtx.fillRect(0, 0, w, h);
+  fCtx.drawImage(img, 0, 0, w, h);
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+
+  try {
+    const data = fCtx.getImageData(0, 0, w, h).data;
+    // Sample every pixel on normal logos, step on ultra-huge images for instant response
+    const step = w * h > 4_000_000 ? 2 : 1;
+    for (let y = 0; y < h; y += step) {
+      const rowBase = y * w;
+      for (let x = 0; x < w; x += step) {
+        const idx = (rowBase + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum < 244) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  } catch {
+    trimmedLogoCache.set(img, fallback);
+    return fallback;
+  }
+
+  if (maxX < minX || maxY < minY) {
+    trimmedLogoCache.set(img, fallback);
+    return fallback;
+  }
+
+  const cropX = Math.max(0, minX - padPx);
+  const cropY = Math.max(0, minY - padPx);
+  const cropRight = Math.min(w, maxX + 1 + padPx);
+  const cropBottom = Math.min(h, maxY + 1 + padPx);
+  const cw = Math.max(1, cropRight - cropX);
+  const ch = Math.max(1, cropBottom - cropY);
+
+  // Skip copy only if almost zero margin exists
+  if (cw >= w - 4 && ch >= h - 4) {
+    trimmedLogoCache.set(img, fallback);
+    return fallback;
+  }
+
+  const out = document.createElement('canvas');
+  out.width = cw;
+  out.height = ch;
+  const oCtx = out.getContext('2d');
+  if (!oCtx) {
+    trimmedLogoCache.set(img, fallback);
+    return fallback;
+  }
+  oCtx.fillStyle = '#FFFFFF';
+  oCtx.fillRect(0, 0, cw, ch);
+  oCtx.drawImage(fallback, cropX, cropY, cw, ch, 0, 0, cw, ch);
+
+  trimmedLogoCache.set(img, out);
+  return out;
+}
+
+/**
+ * Fast 3x3 unsharp mask on a grayscale luminance buffer so fine logo outlines
+ * and lettering stay razor-sharp after downscaling for thermal printing.
+ */
+export function applyUnsharpMask(
+  gray: Float32Array,
+  w: number,
+  h: number,
+  amount = 0.55
+): Float32Array {
+  if (w < 3 || h < 3 || amount <= 0) return gray;
+  const out = new Float32Array(gray.length);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const i = row + x;
+      if (y === 0 || y === h - 1 || x === 0 || x === w - 1) {
+        out[i] = gray[i];
+        continue;
+      }
+      const avg =
+        (gray[i - w - 1] +
+          gray[i - w] +
+          gray[i - w + 1] +
+          gray[i - 1] +
+          gray[i] +
+          gray[i + 1] +
+          gray[i + w - 1] +
+          gray[i + w] +
+          gray[i + w + 1]) /
+        9;
+      const val = gray[i] + amount * (gray[i] - avg);
+      out[i] = val < 0 ? 0 : val > 255 ? 255 : val;
+    }
+  }
+  return out;
+}
+
+export interface ThermalLogoEnhanceOptions {
+  contrast?: number;
+  mode?: 'auto' | 'sharp' | 'dither';
+}
 
 export async function prepareCrispThermalLogoDataUrl(
   src = THERMAL_LOGO_PATH,
-  targetWidth = 960
+  targetWidth = 960,
+  options?: ThermalLogoEnhanceOptions
 ): Promise<string> {
-  const cacheKey = `${src}::${targetWidth}`;
+  const contrast = Math.max(105, Math.min(210, Math.round(options?.contrast ?? 150)));
+  const mode = options?.mode ?? 'auto';
+  const cacheKey = `${src}::${targetWidth}::${mode}::${contrast}::v2`;
   const cached = thermalLogoDataUrlCache.get(cacheKey);
   if (cached) return cached;
 
@@ -295,8 +429,9 @@ export async function prepareCrispThermalLogoDataUrl(
     return resolved || src;
   }
 
-  const outW = Math.min(targetWidth, img.naturalWidth);
-  const outH = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * outW));
+  const trimmed = getTrimmedLogoCanvas(img, 2);
+  const outW = Math.min(targetWidth, trimmed.width);
+  const outH = Math.max(1, Math.round((trimmed.height / trimmed.width) * outW));
   const canvas = document.createElement('canvas');
   canvas.width = outW;
   canvas.height = outH;
@@ -305,11 +440,84 @@ export async function prepareCrispThermalLogoDataUrl(
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, outW, outH);
-  drawCrispImage(ctx, img, 0, 0, outW, outH, 1);
+  drawCrispImage(ctx, trimmed, 0, 0, outW, outH, 1);
+
+  try {
+    const imgData = ctx.getImageData(0, 0, outW, outH);
+    const data = imgData.data;
+    const total = outW * outH;
+    const gray = new Float32Array(total);
+    let chromaticCount = 0;
+    let nonWhiteCount = 0;
+
+    for (let i = 0; i < total; i++) {
+      const idx = i * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      gray[i] = lum;
+      if (lum < 238) {
+        nonWhiteCount++;
+        if (Math.max(r, g, b) - Math.min(r, g, b) > 38) {
+          chromaticCount++;
+        }
+      }
+    }
+
+    const isLineArt = nonWhiteCount === 0 || chromaticCount / nonWhiteCount < 0.08;
+    const useSharp = mode === 'sharp' || (mode === 'auto' && isLineArt);
+
+    if (useSharp) {
+      // Smooth anti-aliased high-contrast curve centered on `contrast`
+      // Drops faint gray background crosshatching cleanly to white while keeping strokes jet-black
+      const sharp = applyUnsharpMask(gray, outW, outH, 0.55);
+      const low = Math.max(0, contrast - 28);
+      const high = Math.min(255, contrast + 18);
+      const span = Math.max(1, high - low);
+      for (let i = 0; i < total; i++) {
+        const lum = sharp[i];
+        let v: number;
+        if (lum <= low) {
+          v = 0;
+        } else if (lum >= high) {
+          v = 255;
+        } else {
+          v = Math.round(((lum - low) / span) * 255);
+        }
+        const idx = i * 4;
+        data[idx] = v;
+        data[idx + 1] = v;
+        data[idx + 2] = v;
+        data[idx + 3] = 255;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } else if (mode === 'dither') {
+      // Crisp grayscale halftone preview aligned with thermal dither output
+      const sharp = applyUnsharpMask(gray, outW, outH, 0.45);
+      const bias = (210 - contrast) * 0.25;
+      for (let i = 0; i < total; i++) {
+        const lum = sharp[i];
+        const v =
+          lum >= 236 ? 255 : Math.max(0, Math.min(255, Math.round((lum - bias) * 1.12)));
+        const idx = i * 4;
+        data[idx] = v;
+        data[idx + 1] = v;
+        data[idx + 2] = v;
+        data[idx + 3] = 255;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+  } catch {
+    // Ignore pixel-read restrictions on tainted images
+  }
 
   try {
     const dataUrl = canvas.toDataURL('image/png');
     if (dataUrl.startsWith('data:')) {
+      if (thermalLogoDataUrlCache.size > 24) {
+        thermalLogoDataUrlCache.clear();
+      }
       thermalLogoDataUrlCache.set(cacheKey, dataUrl);
       return dataUrl;
     }
@@ -321,7 +529,7 @@ export async function prepareCrispThermalLogoDataUrl(
 
 export function drawCrispImage(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   x: number,
   y: number,
   dw: number,
@@ -330,8 +538,8 @@ export function drawCrispImage(
 ): void {
   const targetW = Math.max(1, Math.round(dw * dpr));
   const targetH = Math.max(1, Math.round(dh * dpr));
-  let curW = img.naturalWidth || img.width;
-  let curH = img.naturalHeight || img.height;
+  let curW = 'naturalWidth' in img ? img.naturalWidth || img.width : img.width;
+  let curH = 'naturalHeight' in img ? img.naturalHeight || img.height : img.height;
 
   if (curW <= targetW * 2 && curH <= targetH * 2) {
     ctx.save();
@@ -851,10 +1059,11 @@ function buildElementRenderPlan(
       if (!logoImg || logoImg.naturalWidth <= 0 || logoImg.naturalHeight <= 0) {
         return { element: el, height: 0, draw: () => {} };
       }
+      const trimmed = getTrimmedLogoCanvas(logoImg, 2);
       const maxH = el.h ?? Math.round(config.logoMaxHeightPx * 1.25);
-      const scale = Math.min(el.w / logoImg.naturalWidth, maxH / logoImg.naturalHeight);
-      const dw = Math.max(20, Math.round(logoImg.naturalWidth * scale));
-      const dh = Math.max(20, Math.round(logoImg.naturalHeight * scale));
+      const scale = Math.min(el.w / trimmed.width, maxH / trimmed.height);
+      const dw = Math.max(20, Math.round(trimmed.width * scale));
+      const dh = Math.max(20, Math.round(trimmed.height * scale));
       const ox = Math.round((el.w - dw) / 2);
       const oy = Math.round((maxH - dh) / 2);
       return {
@@ -864,7 +1073,7 @@ function buildElementRenderPlan(
         draw: (ctx, x0, y0, w, dpr) => {
           const lx = x0 + Math.round((w - dw) / 2);
           const ly = y0 + Math.round((maxH - dh) / 2);
-          drawCrispImage(ctx, logoImg, lx, ly, dw, dh, dpr);
+          drawCrispImage(ctx, trimmed, lx, ly, dw, dh, dpr);
         },
       };
     }
@@ -1326,7 +1535,10 @@ export async function renderThermal58mmPngBlob(
 
   let logoImg: HTMLImageElement | null = null;
   if (targetLogoPath) {
-    const resolvedSrc = await resolveLogoDataUrl(targetLogoPath);
+    const resolvedSrc = await prepareCrispThermalLogoDataUrl(targetLogoPath, 960, {
+      contrast: config.logoContrast,
+      mode: config.logoRenderMode,
+    });
     logoImg =
       (await loadImageElement(resolvedSrc, false)) ||
       (await loadImageElement(THERMAL_LOGO_PATH, false));

@@ -6,7 +6,14 @@ import {
   getTicketItemTipo,
   getTicketSummary,
 } from './ticketAdjustments';
-import { renderThermalFreeformForEscPos, resolveLogoDataUrl, drawCrispImage } from './ticketShare';
+import {
+  applyUnsharpMask,
+  drawCrispImage,
+  getTrimmedLogoCanvas,
+  renderThermalFreeformForEscPos,
+  resolveLogoDataUrl,
+  ThermalLogoEnhanceOptions,
+} from './ticketShare';
 import { THERMAL_LOGO_PATH } from './themeManager';
 import {
   getThermalFontCanvasStack,
@@ -449,15 +456,22 @@ function loadBitmapImage(src: string): Promise<HTMLImageElement | null> {
 }
 
 /**
- * Convert logo image to crisp 1-bit dots:
- * - Monochrome/line-art logos (like ink sketches) use clean sharp thresholding (zero speckle!)
- * - Color/photographic logos use Floyd-Steinberg dithering for natural shading.
+ * Convert logo image to crisp 1-bit thermal dots:
+ * - Auto-trims outer empty margins so every dot carries real logo detail
+ * - Applies a gentle 3x3 unsharp mask so outlines & lettering stay unbroken
+ * - Uses clean sharp B/W threshold + despeckle for line-art/sketch logos
+ * - Uses contrast-boosted Floyd-Steinberg dithering for color/photo logos
  */
 function logoToMonoBits(
   img: HTMLImageElement,
   dw: number,
-  dh: number
+  dh: number,
+  options?: ThermalLogoEnhanceOptions
 ): Uint8Array | null {
+  const contrast = Math.max(105, Math.min(210, Math.round(options?.contrast ?? 150)));
+  const mode = options?.mode ?? 'auto';
+  const trimmed = getTrimmedLogoCanvas(img, 2);
+
   const logoCanvas = document.createElement('canvas');
   logoCanvas.width = dw;
   logoCanvas.height = dh;
@@ -465,11 +479,11 @@ function logoToMonoBits(
   if (!logoCtx) return null;
   logoCtx.fillStyle = '#FFFFFF';
   logoCtx.fillRect(0, 0, dw, dh);
-  drawCrispImage(logoCtx, img, 0, 0, dw, dh, 1);
+  drawCrispImage(logoCtx, trimmed, 0, 0, dw, dh, 1);
 
   const logoRgba = logoCtx.getImageData(0, 0, dw, dh).data;
   const total = dw * dh;
-  const logoGray = new Float32Array(total);
+  const rawGray = new Float32Array(total);
   let chromaticCount = 0;
   let nonWhiteCount = 0;
 
@@ -480,7 +494,7 @@ function logoToMonoBits(
     const g = 255 * (1 - a) + logoRgba[idx + 1] * a;
     const b = 255 * (1 - a) + logoRgba[idx + 2] * a;
     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    logoGray[i] = lum;
+    rawGray[i] = lum;
     if (lum < 238) {
       nonWhiteCount++;
       const maxC = Math.max(r, g, b);
@@ -491,21 +505,50 @@ function logoToMonoBits(
     }
   }
 
+  const logoGray = applyUnsharpMask(rawGray, dw, dh, 0.55);
   const isLineArt = nonWhiteCount === 0 || chromaticCount / nonWhiteCount < 0.08;
+  const useSharp = mode === 'sharp' || (mode === 'auto' && isLineArt);
   const logoBits = new Uint8Array(total);
 
-  if (isLineArt) {
-    // Crisp solid threshold keeps sketch/ink logos dark and razor sharp
+  if (useSharp) {
+    // Crisp solid threshold drops faint background pencil/crosshatch noise cleanly to white
     for (let i = 0; i < total; i++) {
-      logoBits[i] = logoGray[i] < 192 ? 1 : 0;
+      logoBits[i] = logoGray[i] < contrast ? 1 : 0;
     }
+
+    // 1-pass despeckle removes isolated orphan black dots on clean/sharp settings
+    if (contrast <= 178 && dw >= 3 && dh >= 3) {
+      const cleaned = new Uint8Array(logoBits);
+      for (let y = 1; y < dh - 1; y++) {
+        const row = y * dw;
+        for (let x = 1; x < dw - 1; x++) {
+          const i = row + x;
+          if (!logoBits[i]) continue;
+          const neighbors =
+            logoBits[i - dw - 1] +
+            logoBits[i - dw] +
+            logoBits[i - dw + 1] +
+            logoBits[i - 1] +
+            logoBits[i + 1] +
+            logoBits[i + dw - 1] +
+            logoBits[i + dw] +
+            logoBits[i + dw + 1];
+          if (neighbors === 0) {
+            cleaned[i] = 0;
+          }
+        }
+      }
+      return cleaned;
+    }
+
     return logoBits;
   }
 
-  // Photographic / colored logo: gentle contrast boost + Floyd-Steinberg dithering
+  // Photographic / colored logo: contrast-adjusted Floyd-Steinberg halftone dithering
+  const bias = (210 - contrast) * 0.25;
   for (let i = 0; i < total; i++) {
     logoGray[i] =
-      logoGray[i] >= 238 ? 255 : Math.max(0, Math.min(255, (logoGray[i] - 18) * 1.08));
+      logoGray[i] >= 236 ? 255 : Math.max(0, Math.min(255, (logoGray[i] - bias) * 1.12));
   }
   for (let y = 0; y < dh; y++) {
     for (let x = 0; x < dw; x++) {
@@ -617,11 +660,15 @@ function encodeMonoBitsToEscPos(
 
 function encodeRasterBandsEscPos(
   rendered: NonNullable<ReturnType<typeof renderThermalFreeformForEscPos>>,
+  config: ThermalReceiptConfig,
   bandHeight = 128
 ): number[] {
   const { width, height, textRgba, logoPlacement } = rendered;
   const logoBits = logoPlacement
-    ? logoToMonoBits(logoPlacement.img, logoPlacement.w, logoPlacement.h)
+    ? logoToMonoBits(logoPlacement.img, logoPlacement.w, logoPlacement.h, {
+        contrast: config.logoContrast,
+        mode: config.logoRenderMode,
+      })
     : null;
 
   const bits = new Uint8Array(width * height);
@@ -739,13 +786,17 @@ function renderCompactHeaderEscPos(
 
   const textRgba = ctx.getImageData(0, 0, width, canvasH).data;
 
-  // Compute logo placement inside canvas
-  const scale = Math.min(logoEl.w / logoImg.naturalWidth, maxLogoH / logoImg.naturalHeight);
-  const dw = Math.max(16, Math.round(logoImg.naturalWidth * scale));
-  const dh = Math.max(16, Math.round(logoImg.naturalHeight * scale));
+  // Compute logo placement inside canvas using auto-trimmed bounds for maximum dot sharpness
+  const trimmed = getTrimmedLogoCanvas(logoImg, 2);
+  const scale = Math.min(logoEl.w / trimmed.width, maxLogoH / trimmed.height);
+  const dw = Math.max(16, Math.round(trimmed.width * scale));
+  const dh = Math.max(16, Math.round(trimmed.height * scale));
   const lx = Math.round(logoEl.x + (logoEl.w - dw) / 2);
   const ly = Math.round(logoEl.y - minY + (maxLogoH - dh) / 2);
-  const logoBits = logoToMonoBits(logoImg, dw, dh);
+  const logoBits = logoToMonoBits(logoImg, dw, dh, {
+    contrast: config.logoContrast,
+    mode: config.logoRenderMode,
+  });
 
   const bits = new Uint8Array(width * canvasH);
   for (let y = 0; y < canvasH; y++) {
@@ -1128,7 +1179,7 @@ export async function buildTicketEscPosBytes(
     const rendered = renderThermalFreeformForEscPos(ticket, config, logoImg);
     if (rendered) {
       const bytes: number[] = [0x1b, 0x40, 0x1b, 0x74, 0x02];
-      bytes.push(...encodeRasterBandsEscPos(rendered, 128));
+      bytes.push(...encodeRasterBandsEscPos(rendered, config, 128));
       bytes.push(0x0a, 0x1b, 0x64, 0x04);
       bytes.push(0x1d, 0x56, 0x42, 0x00);
       return new Uint8Array(bytes);
