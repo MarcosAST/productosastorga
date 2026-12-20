@@ -1815,12 +1815,6 @@ function parseItemsField(jsonStr: string, textStr: string): TicketItem[] {
           if (it.regresarInventario !== undefined) {
             item.regresarInventario = Boolean(it.regresarInventario);
           }
-          if (it.cambioRol === 'recibido' || it.cambioRol === 'entregado') {
-            item.cambioRol = it.cambioRol;
-          }
-          if (it.cambioValorUnitario !== undefined && Number.isFinite(Number(it.cambioValorUnitario))) {
-            item.cambioValorUnitario = parseNumericValue(it.cambioValorUnitario);
-          }
           if (it.motivo) {
             item.motivo = String(it.motivo);
           }
@@ -1851,14 +1845,6 @@ function parseItemsField(jsonStr: string, textStr: string): TicketItem[] {
           : subtotal < 0
           ? 'Devolución'
           : undefined;
-        const cambioRol =
-          tipoItem === 'Cambio'
-            ? /cambio\s+recibe/i.test(part)
-              ? ('recibido' as const)
-              : /cambio\s+entrega/i.test(part)
-              ? ('entregado' as const)
-              : undefined
-            : undefined;
         const precioUnitario = cantidad > 0 ? Math.abs(subtotal) / cantidad : 0;
         return {
           productoId: `parsed-${i}`,
@@ -1867,7 +1853,6 @@ function parseItemsField(jsonStr: string, textStr: string): TicketItem[] {
           precioUnitario,
           subtotal,
           ...(tipoItem && tipoItem !== 'Venta' ? { tipoItem } : {}),
-          ...(cambioRol ? { cambioRol } : {}),
         };
       }
       return {
