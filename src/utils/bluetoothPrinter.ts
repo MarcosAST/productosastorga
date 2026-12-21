@@ -457,7 +457,7 @@ function logoToMonoBits(
   dh: number,
   options?: ThermalLogoEnhanceOptions
 ): Uint8Array | null {
-  const contrast = Math.max(105, Math.min(210, Math.round(options?.contrast ?? 150)));
+  const contrast = Math.max(105, Math.min(220, Math.round(options?.contrast ?? 198)));
   const mode = options?.mode ?? 'auto';
   const trimmed = getTrimmedLogoCanvas(img, 2);
 
@@ -494,42 +494,16 @@ function logoToMonoBits(
     }
   }
 
-  const logoGray = applyUnsharpMask(rawGray, dw, dh, 0.55);
+  const logoGray = applyUnsharpMask(rawGray, dw, dh, 0.3);
   const isLineArt = nonWhiteCount === 0 || chromaticCount / nonWhiteCount < 0.08;
   const useSharp = mode === 'sharp' || (mode === 'auto' && isLineArt);
   const logoBits = new Uint8Array(total);
 
   if (useSharp) {
-    // Crisp solid threshold drops faint background pencil/crosshatch noise cleanly to white
+    // Crisp solid threshold preserves thin peanut grid lines, double borders & bold lettering
     for (let i = 0; i < total; i++) {
       logoBits[i] = logoGray[i] < contrast ? 1 : 0;
     }
-
-    // 1-pass despeckle removes isolated orphan black dots on clean/sharp settings
-    if (contrast <= 178 && dw >= 3 && dh >= 3) {
-      const cleaned = new Uint8Array(logoBits);
-      for (let y = 1; y < dh - 1; y++) {
-        const row = y * dw;
-        for (let x = 1; x < dw - 1; x++) {
-          const i = row + x;
-          if (!logoBits[i]) continue;
-          const neighbors =
-            logoBits[i - dw - 1] +
-            logoBits[i - dw] +
-            logoBits[i - dw + 1] +
-            logoBits[i - 1] +
-            logoBits[i + 1] +
-            logoBits[i + dw - 1] +
-            logoBits[i + dw] +
-            logoBits[i + dw + 1];
-          if (neighbors === 0) {
-            cleaned[i] = 0;
-          }
-        }
-      }
-      return cleaned;
-    }
-
     return logoBits;
   }
 
@@ -683,23 +657,21 @@ export async function buildTicketEscPosBytes(
       (resolvedSrc !== THERMAL_LOGO_PATH ? await loadBitmapImage(THERMAL_LOGO_PATH) : null);
     if (logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0) {
       const trimmed = getTrimmedLogoCanvas(logoImg, 2);
-      const scale = Math.min(264 / trimmed.width, 136 / trimmed.height);
+      const scale = Math.min(368 / trimmed.width, 236 / trimmed.height);
       const dw = Math.max(24, Math.round(trimmed.width * scale));
       const dh = Math.max(24, Math.round(trimmed.height * scale));
-      const logoBits = logoToMonoBits(logoImg, dw, dh, { contrast: 150, mode: 'auto' });
+      const logoBits = logoToMonoBits(logoImg, dw, dh, { contrast: 198, mode: 'auto' });
       if (logoBits) {
         bytes.push(...encodeMonoBitsToEscPos(logoBits, dw, dh, 128));
       }
     }
   }
 
-  // Brand header
+  // Brand header: business name small underneath logo, exact same size as contact text
   setAlign('center');
-  setBold(true);
-  setSize(0x01);
-  pushLine(BUSINESS_BRANDING.name.toUpperCase());
   setSize(0x00);
   setBold(false);
+  pushLine(BUSINESS_BRANDING.name);
   pushLine(BUSINESS_BRANDING.location);
   pushLine(`Instagram: ${BUSINESS_BRANDING.instagram}`);
   pushLine(`Tel: ${BUSINESS_BRANDING.phone}`);

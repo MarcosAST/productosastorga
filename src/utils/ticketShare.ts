@@ -404,9 +404,9 @@ export async function prepareCrispThermalLogoDataUrl(
   targetWidth = 960,
   options?: ThermalLogoEnhanceOptions
 ): Promise<string> {
-  const contrast = Math.max(105, Math.min(210, Math.round(options?.contrast ?? 150)));
+  const contrast = Math.max(105, Math.min(220, Math.round(options?.contrast ?? 198)));
   const mode = options?.mode ?? 'auto';
-  const cacheKey = `${src}::${targetWidth}::${mode}::${contrast}::v2`;
+  const cacheKey = `${src}::${targetWidth}::${mode}::${contrast}::v3`;
   const cached = thermalLogoDataUrlCache.get(cacheKey);
   if (cached) return cached;
 
@@ -457,9 +457,9 @@ export async function prepareCrispThermalLogoDataUrl(
 
     if (useSharp) {
       // Smooth anti-aliased high-contrast curve centered on `contrast`
-      // Drops faint gray background crosshatching cleanly to white while keeping strokes jet-black
-      const sharp = applyUnsharpMask(gray, outW, outH, 0.55);
-      const low = Math.max(0, contrast - 28);
+      // Preserves thin delicate grid lines while keeping lettering & outlines jet-black on pure white
+      const sharp = applyUnsharpMask(gray, outW, outH, 0.3);
+      const low = Math.max(0, contrast - 30);
       const high = Math.min(255, contrast + 18);
       const span = Math.max(1, high - low);
       for (let i = 0; i < total; i++) {
@@ -975,7 +975,7 @@ export async function renderThermal58mmPngBlob(
   let logoImg: HTMLImageElement | null = null;
   if (logoUrl) {
     const resolvedSrc = await prepareCrispThermalLogoDataUrl(logoUrl, 960, {
-      contrast: 150,
+      contrast: 198,
       mode: 'auto',
     });
     logoImg =
@@ -998,7 +998,15 @@ export async function renderThermal58mmPngBlob(
     };
   });
 
-  const headerH = logoImg ? 132 : 84;
+  const logoTrimmed = logoImg ? getTrimmedLogoCanvas(logoImg, 2) : null;
+  let logoDw = 0;
+  let logoDh = 0;
+  if (logoTrimmed) {
+    const scale = Math.min(352 / logoTrimmed.width, 224 / logoTrimmed.height);
+    logoDw = Math.max(24, Math.round(logoTrimmed.width * scale));
+    logoDh = Math.max(24, Math.round(logoTrimmed.height * scale));
+  }
+  const headerH = (logoTrimmed ? logoDh + 10 : 0) + 16 * 4 + 4;
   const metaRowsCount = showClientOnTicket ? 4 : 3;
   const metaH = metaRowsCount * 20 + 18;
   const itemsH = Math.max(
@@ -1037,21 +1045,16 @@ export async function renderThermal58mmPngBlob(
   };
 
   let y = 16;
-  if (logoImg) {
-    const trimmed = getTrimmedLogoCanvas(logoImg, 2);
-    const scale = Math.min(260 / trimmed.width, 118 / trimmed.height);
-    const dw = Math.max(24, Math.round(trimmed.width * scale));
-    const dh = Math.max(24, Math.round(trimmed.height * scale));
-    const lx = Math.round((width - dw) / 2);
-    drawCrispImage(ctx, trimmed, lx, y, dw, dh, dpr);
-    y += dh + 10;
+  if (logoTrimmed) {
+    const lx = Math.round((width - logoDw) / 2);
+    drawCrispImage(ctx, logoTrimmed, lx, y, logoDw, logoDh, dpr);
+    y += logoDh + 10;
   }
 
   ctx.textAlign = 'center';
-  ctx.font = '800 18px monospace';
-  ctx.fillText(BUSINESS_BRANDING.name.toUpperCase(), width / 2, y + 14);
-  y += 22;
   ctx.font = '600 12px monospace';
+  ctx.fillText(BUSINESS_BRANDING.name, width / 2, y + 11);
+  y += 16;
   ctx.fillText(BUSINESS_BRANDING.location, width / 2, y + 11);
   y += 16;
   ctx.fillText(`IG: ${BUSINESS_BRANDING.instagram}`, width / 2, y + 11);

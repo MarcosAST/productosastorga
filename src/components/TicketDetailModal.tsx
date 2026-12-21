@@ -152,7 +152,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       }
     });
     prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960, {
-      contrast: 150,
+      contrast: 198,
       mode: 'auto',
     }).then((dataUrl) => {
       if (active && dataUrl) {
@@ -239,7 +239,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const triggerPrintWithMode = async (mode: 'thermal' | 'standard') => {
     if (mode === 'thermal') {
       const ensuredThermal = await prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960, {
-        contrast: 150,
+        contrast: 198,
         mode: 'auto',
       });
       if (ensuredThermal && ensuredThermal !== resolvedThermalLogoSrc) {
@@ -710,16 +710,15 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
           src={effectiveThermalLogo}
           alt={BUSINESS_BRANDING.name}
           style={{
-            maxWidth: '42mm',
-            maxHeight: '22mm',
+            width: '100%',
+            maxWidth: '52mm',
+            maxHeight: '34mm',
             margin: '0 auto 4px auto',
             display: 'block',
             objectFit: 'contain',
           }}
         />
-        <div style={{ fontWeight: 800, fontSize: '12px', letterSpacing: '0.02em' }}>
-          {BUSINESS_BRANDING.name.toUpperCase()}
-        </div>
+        <div>{BUSINESS_BRANDING.name}</div>
         <div>{BUSINESS_BRANDING.location}</div>
         <div>IG: {BUSINESS_BRANDING.instagram}</div>
         <div>Tel: {BUSINESS_BRANDING.phone}</div>
