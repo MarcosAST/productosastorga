@@ -11,7 +11,7 @@ export interface AppTheme {
 }
 
 export const DEFAULT_LOGO_PATH = '/assets/aistudio/productos_astorga__1__4f8f8c35.png';
-export const THERMAL_LOGO_PATH = '/assets/aistudio/Gemini_Generated_Image_12c38e1d63d8fc2e_e3cebc3c.png';
+export const THERMAL_LOGO_PATH = '/assets/aistudio/Gemini_Generated_Image_49df9a11ce52420a__1__5ab6b53d.png';
 const LOGO_STORAGE_KEY = 'astorga_custom_logo_v1';
 const THEME_STORAGE_KEY = 'astorga_active_theme_v1';
 const CUSTOM_THEMES_STORAGE_KEY = 'astorga_custom_themes_v1';

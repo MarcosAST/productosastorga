@@ -649,32 +649,101 @@ export async function buildTicketEscPosBytes(
   bytes.push(0x1b, 0x40); // ESC @
   bytes.push(0x1b, 0x74, 0x02); // ESC t 2 (CP850)
 
-  // Crisp auto-trimmed logo bitmap
-  if (logoUrl && typeof document !== 'undefined') {
-    const resolvedSrc = await resolveLogoDataUrl(logoUrl);
-    const logoImg =
-      (await loadBitmapImage(resolvedSrc)) ||
-      (resolvedSrc !== THERMAL_LOGO_PATH ? await loadBitmapImage(THERMAL_LOGO_PATH) : null);
-    if (logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0) {
-      const trimmed = getTrimmedLogoCanvas(logoImg, 2);
-      const scale = Math.min(368 / trimmed.width, 236 / trimmed.height);
-      const dw = Math.max(24, Math.round(trimmed.width * scale));
-      const dh = Math.max(24, Math.round(trimmed.height * scale));
-      const logoBits = logoToMonoBits(logoImg, dw, dh, { contrast: 198, mode: 'auto' });
-      if (logoBits) {
-        bytes.push(...encodeMonoBitsToEscPos(logoBits, dw, dh, 128));
+  // Compact side-by-side header band (384 dots wide):
+  // Logo on the left half (~186 dots) + contact info vertically centered on the right half
+  const headerW = 384;
+  const headerLogoImg =
+    typeof document !== 'undefined' && logoUrl
+      ? await (async () => {
+          const resolvedSrc = await resolveLogoDataUrl(logoUrl);
+          return (
+            (await loadBitmapImage(resolvedSrc)) ||
+            (resolvedSrc !== THERMAL_LOGO_PATH ? await loadBitmapImage(THERMAL_LOGO_PATH) : null)
+          );
+        })()
+      : null;
+
+  const contactLines = [
+    BUSINESS_BRANDING.name,
+    BUSINESS_BRANDING.location,
+    `IG: ${BUSINESS_BRANDING.instagram}`,
+    `Tel: ${BUSINESS_BRANDING.phone}`,
+  ];
+
+  if (headerLogoImg && headerLogoImg.naturalWidth > 0 && headerLogoImg.naturalHeight > 0) {
+    const trimmed = getTrimmedLogoCanvas(headerLogoImg, 2);
+    const maxLogoW = 186; // ~half of 384-dot 58mm printhead width
+    const maxLogoH = 128;
+    const scale = Math.min(maxLogoW / trimmed.width, maxLogoH / trimmed.height);
+    const dw = Math.max(24, Math.round(trimmed.width * scale));
+    const dh = Math.max(24, Math.round(trimmed.height * scale));
+    const gap = 12;
+    const textX = dw + gap;
+    const maxTextW = Math.max(80, headerW - textX - 2);
+
+    const headerCanvas = document.createElement('canvas');
+    const hCtx = headerCanvas.getContext('2d');
+    const lineStep = 19;
+    const textBlockH = contactLines.length * lineStep;
+    const headerH = Math.max(dh, textBlockH) + 6;
+    headerCanvas.width = headerW;
+    headerCanvas.height = headerH;
+
+    if (hCtx) {
+      hCtx.clearRect(0, 0, headerW, headerH);
+
+      // Fit contact text cleanly in right half without clipping
+      let fontSize = 14;
+      const fontStack = 'system-ui, -apple-system, Arial, sans-serif';
+      while (fontSize > 11) {
+        hCtx.font = `600 ${fontSize}px ${fontStack}`;
+        const widest = Math.max(...contactLines.map((l) => hCtx.measureText(l).width));
+        if (widest <= maxTextW) break;
+        fontSize -= 0.5;
       }
+
+      hCtx.fillStyle = '#000000';
+      hCtx.textAlign = 'left';
+      hCtx.textBaseline = 'top';
+      const textStartY = Math.round((headerH - textBlockH) / 2);
+      contactLines.forEach((line, idx) => {
+        hCtx.font = `${idx === 0 ? 700 : 600} ${fontSize}px ${fontStack}`;
+        hCtx.fillText(line, textX, textStartY + idx * lineStep);
+      });
+
+      const textRgba = hCtx.getImageData(0, 0, headerW, headerH).data;
+      const logoBits = logoToMonoBits(headerLogoImg, dw, dh, { contrast: 198, mode: 'auto' });
+      const logoY = Math.round((headerH - dh) / 2);
+
+      const bits = new Uint8Array(headerW * headerH);
+      for (let y = 0; y < headerH; y++) {
+        for (let x = 0; x < headerW; x++) {
+          const p = y * headerW + x;
+          const idx = p * 4;
+          if (textRgba[idx + 3] > 72) {
+            const lum =
+              0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
+            bits[p] = lum < 192 ? 1 : 0;
+          } else if (logoBits) {
+            const ly = y - logoY;
+            if (x >= 0 && x < dw && ly >= 0 && ly < dh) {
+              bits[p] = logoBits[ly * dw + x];
+            }
+          }
+        }
+      }
+
+      bytes.push(...encodeMonoBitsToEscPos(bits, headerW, headerH, 128));
+    }
+  } else {
+    setAlign('center');
+    setSize(0x00);
+    setBold(false);
+    for (const line of contactLines) {
+      pushLine(line);
     }
   }
 
-  // Brand header: business name small underneath logo, exact same size as contact text
-  setAlign('center');
-  setSize(0x00);
-  setBold(false);
-  pushLine(BUSINESS_BRANDING.name);
-  pushLine(BUSINESS_BRANDING.location);
-  pushLine(`Instagram: ${BUSINESS_BRANDING.instagram}`);
-  pushLine(`Tel: ${BUSINESS_BRANDING.phone}`);
   setAlign('left');
   pushDivider();
 

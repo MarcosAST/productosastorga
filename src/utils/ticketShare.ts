@@ -1002,11 +1002,19 @@ export async function renderThermal58mmPngBlob(
   let logoDw = 0;
   let logoDh = 0;
   if (logoTrimmed) {
-    const scale = Math.min(352 / logoTrimmed.width, 224 / logoTrimmed.height);
+    const scale = Math.min(182 / logoTrimmed.width, 124 / logoTrimmed.height);
     logoDw = Math.max(24, Math.round(logoTrimmed.width * scale));
     logoDh = Math.max(24, Math.round(logoTrimmed.height * scale));
   }
-  const headerH = (logoTrimmed ? logoDh + 10 : 0) + 16 * 4 + 4;
+  const contactLines = [
+    BUSINESS_BRANDING.name,
+    BUSINESS_BRANDING.location,
+    `IG: ${BUSINESS_BRANDING.instagram}`,
+    `Tel: ${BUSINESS_BRANDING.phone}`,
+  ];
+  const headerLineStep = 17;
+  const headerTextH = contactLines.length * headerLineStep;
+  const headerH = logoTrimmed ? Math.max(logoDh, headerTextH) + 8 : headerTextH + 8;
   const metaRowsCount = showClientOnTicket ? 4 : 3;
   const metaH = metaRowsCount * 20 + 18;
   const itemsH = Math.max(
@@ -1044,23 +1052,40 @@ export async function renderThermal58mmPngBlob(
     ctx.restore();
   };
 
-  let y = 16;
+  let y = 14;
+  const blockH = headerH - 8;
   if (logoTrimmed) {
-    const lx = Math.round((width - logoDw) / 2);
-    drawCrispImage(ctx, logoTrimmed, lx, y, logoDw, logoDh, dpr);
-    y += logoDh + 10;
-  }
+    const logoX = padX;
+    const logoY = y + Math.round((blockH - logoDh) / 2);
+    drawCrispImage(ctx, logoTrimmed, logoX, logoY, logoDw, logoDh, dpr);
 
-  ctx.textAlign = 'center';
-  ctx.font = '600 12px monospace';
-  ctx.fillText(BUSINESS_BRANDING.name, width / 2, y + 11);
-  y += 16;
-  ctx.fillText(BUSINESS_BRANDING.location, width / 2, y + 11);
-  y += 16;
-  ctx.fillText(`IG: ${BUSINESS_BRANDING.instagram}`, width / 2, y + 11);
-  y += 16;
-  ctx.fillText(`Tel: ${BUSINESS_BRANDING.phone}`, width / 2, y + 11);
-  y += 20;
+    const textX = logoX + logoDw + 12;
+    const maxTextW = Math.max(80, width - padX - textX);
+    let fontSize = 13;
+    const fontStack = 'system-ui, -apple-system, Arial, sans-serif';
+    while (fontSize > 10.5) {
+      ctx.font = `600 ${fontSize}px ${fontStack}`;
+      const widest = Math.max(...contactLines.map((l) => ctx.measureText(l).width));
+      if (widest <= maxTextW) break;
+      fontSize -= 0.5;
+    }
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    const textStartY = y + Math.round((blockH - headerTextH) / 2);
+    contactLines.forEach((line, idx) => {
+      ctx.font = `${idx === 0 ? 700 : 600} ${fontSize}px ${fontStack}`;
+      ctx.fillText(line, textX, textStartY + idx * headerLineStep);
+    });
+    ctx.textBaseline = 'alphabetic';
+  } else {
+    ctx.textAlign = 'center';
+    ctx.font = '600 12px monospace';
+    contactLines.forEach((line, idx) => {
+      ctx.fillText(line, width / 2, y + 12 + idx * headerLineStep);
+    });
+  }
+  y += headerH + 6;
 
   drawDashed(y);
   y += 16;

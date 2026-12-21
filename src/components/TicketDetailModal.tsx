@@ -705,23 +705,43 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
         backgroundColor: '#FFFFFF',
       }}
     >
-      <div style={{ textAlign: 'center', marginBottom: 6 }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '2.2mm',
+          marginBottom: 6,
+        }}
+      >
         <img
           src={effectiveThermalLogo}
           alt={BUSINESS_BRANDING.name}
           style={{
-            width: '100%',
-            maxWidth: '52mm',
-            maxHeight: '34mm',
-            margin: '0 auto 4px auto',
+            width: '48%',
+            flexShrink: 0,
+            maxHeight: '22mm',
             display: 'block',
             objectFit: 'contain',
           }}
         />
-        <div>{BUSINESS_BRANDING.name}</div>
-        <div>{BUSINESS_BRANDING.location}</div>
-        <div>IG: {BUSINESS_BRANDING.instagram}</div>
-        <div>Tel: {BUSINESS_BRANDING.phone}</div>
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            fontFamily: 'system-ui, -apple-system, Arial, sans-serif',
+            fontSize: '8.5px',
+            lineHeight: 1.32,
+            textAlign: 'left',
+            color: '#000000',
+          }}
+        >
+          <div style={{ fontWeight: 700 }}>{BUSINESS_BRANDING.name}</div>
+          <div style={{ fontWeight: 600 }}>{BUSINESS_BRANDING.location}</div>
+          <div style={{ fontWeight: 600, wordBreak: 'break-word' }}>
+            IG: {BUSINESS_BRANDING.instagram}
+          </div>
+          <div style={{ fontWeight: 600 }}>Tel: {BUSINESS_BRANDING.phone}</div>
+        </div>
       </div>
 
       <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
