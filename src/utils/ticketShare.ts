@@ -3,11 +3,7 @@ import { CustomChartConfig } from './customCharts';
 import { formatCurrency, formatDateShort } from './formatters';
 import { getTicketPaymentSummary } from './paymentHelpers';
 import { AppTheme, DEFAULT_LOGO_PATH, SurfaceMode, THERMAL_LOGO_PATH } from './themeManager';
-import {
-  getTicketItemBadgeLabel,
-  getTicketItemTipo,
-  getTicketSummary,
-} from './ticketAdjustments';
+import { getTicketItemTag, getTicketItemTipo, getTicketSummary } from './ticketAdjustments';
 
 export const BUSINESS_BRANDING = {
   name: 'Productos Astorga',
@@ -86,8 +82,7 @@ export function buildWhatsAppTicketMessage(ticket: Ticket): string {
 
   ticket.items.forEach((it) => {
     const tipo = getTicketItemTipo(it);
-    const badge = getTicketItemBadgeLabel(it);
-    const tag = tipo !== 'Venta' ? ` [${badge}]` : '';
+    const tag = tipo !== 'Venta' ? ` [${getTicketItemTag(it)}]` : '';
     const motivoStr = it.motivo ? ` (${it.motivo})` : '';
     const amountStr =
       tipo === 'Cortesía' || tipo === 'Cambio'
@@ -266,147 +261,13 @@ function wrapTextLines(
   return lines;
 }
 
-const trimmedLogoCache = new WeakMap<HTMLImageElement, HTMLCanvasElement>();
 const thermalLogoDataUrlCache = new Map<string, string>();
-
-/**
- * Automatically trims outer white / transparent padding from a logo image so the
- * actual artwork uses every available thermal dot (203 DPI / 384 dots wide).
- */
-export function getTrimmedLogoCanvas(
-  img: HTMLImageElement,
-  padPx = 2
-): HTMLCanvasElement {
-  const cached = trimmedLogoCache.get(img);
-  if (cached) return cached;
-
-  const w = img.naturalWidth || img.width;
-  const h = img.naturalHeight || img.height;
-  const fallback = document.createElement('canvas');
-  fallback.width = Math.max(1, w);
-  fallback.height = Math.max(1, h);
-  const fCtx = fallback.getContext('2d');
-  if (!fCtx || w <= 0 || h <= 0) return fallback;
-
-  fCtx.fillStyle = '#FFFFFF';
-  fCtx.fillRect(0, 0, w, h);
-  fCtx.drawImage(img, 0, 0, w, h);
-
-  let minX = w;
-  let minY = h;
-  let maxX = -1;
-  let maxY = -1;
-
-  try {
-    const data = fCtx.getImageData(0, 0, w, h).data;
-    // Sample every pixel on normal logos, step on ultra-huge images for instant response
-    const step = w * h > 4_000_000 ? 2 : 1;
-    for (let y = 0; y < h; y += step) {
-      const rowBase = y * w;
-      for (let x = 0; x < w; x += step) {
-        const idx = (rowBase + x) * 4;
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        if (lum < 244) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-  } catch {
-    trimmedLogoCache.set(img, fallback);
-    return fallback;
-  }
-
-  if (maxX < minX || maxY < minY) {
-    trimmedLogoCache.set(img, fallback);
-    return fallback;
-  }
-
-  const cropX = Math.max(0, minX - padPx);
-  const cropY = Math.max(0, minY - padPx);
-  const cropRight = Math.min(w, maxX + 1 + padPx);
-  const cropBottom = Math.min(h, maxY + 1 + padPx);
-  const cw = Math.max(1, cropRight - cropX);
-  const ch = Math.max(1, cropBottom - cropY);
-
-  // Skip copy only if almost zero margin exists
-  if (cw >= w - 4 && ch >= h - 4) {
-    trimmedLogoCache.set(img, fallback);
-    return fallback;
-  }
-
-  const out = document.createElement('canvas');
-  out.width = cw;
-  out.height = ch;
-  const oCtx = out.getContext('2d');
-  if (!oCtx) {
-    trimmedLogoCache.set(img, fallback);
-    return fallback;
-  }
-  oCtx.fillStyle = '#FFFFFF';
-  oCtx.fillRect(0, 0, cw, ch);
-  oCtx.drawImage(fallback, cropX, cropY, cw, ch, 0, 0, cw, ch);
-
-  trimmedLogoCache.set(img, out);
-  return out;
-}
-
-/**
- * Fast 3x3 unsharp mask on a grayscale luminance buffer so fine logo outlines
- * and lettering stay razor-sharp after downscaling for thermal printing.
- */
-export function applyUnsharpMask(
-  gray: Float32Array,
-  w: number,
-  h: number,
-  amount = 0.55
-): Float32Array {
-  if (w < 3 || h < 3 || amount <= 0) return gray;
-  const out = new Float32Array(gray.length);
-  for (let y = 0; y < h; y++) {
-    const row = y * w;
-    for (let x = 0; x < w; x++) {
-      const i = row + x;
-      if (y === 0 || y === h - 1 || x === 0 || x === w - 1) {
-        out[i] = gray[i];
-        continue;
-      }
-      const avg =
-        (gray[i - w - 1] +
-          gray[i - w] +
-          gray[i - w + 1] +
-          gray[i - 1] +
-          gray[i] +
-          gray[i + 1] +
-          gray[i + w - 1] +
-          gray[i + w] +
-          gray[i + w + 1]) /
-        9;
-      const val = gray[i] + amount * (gray[i] - avg);
-      out[i] = val < 0 ? 0 : val > 255 ? 255 : val;
-    }
-  }
-  return out;
-}
-
-export interface ThermalLogoEnhanceOptions {
-  contrast?: number;
-  mode?: 'auto' | 'sharp' | 'dither';
-}
 
 export async function prepareCrispThermalLogoDataUrl(
   src = THERMAL_LOGO_PATH,
-  targetWidth = 960,
-  options?: ThermalLogoEnhanceOptions
+  targetWidth = 960
 ): Promise<string> {
-  const contrast = Math.max(105, Math.min(225, Math.round(options?.contrast ?? 208)));
-  const mode = options?.mode ?? 'auto';
-  const cacheKey = `${src}::${targetWidth}::${mode}::${contrast}::v4`;
+  const cacheKey = `${src}::${targetWidth}`;
   const cached = thermalLogoDataUrlCache.get(cacheKey);
   if (cached) return cached;
 
@@ -416,9 +277,8 @@ export async function prepareCrispThermalLogoDataUrl(
     return resolved || src;
   }
 
-  const trimmed = getTrimmedLogoCanvas(img, 2);
-  const outW = Math.min(targetWidth, trimmed.width);
-  const outH = Math.max(1, Math.round((trimmed.height / trimmed.width) * outW));
+  const outW = Math.min(targetWidth, img.naturalWidth);
+  const outH = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * outW));
   const canvas = document.createElement('canvas');
   canvas.width = outW;
   canvas.height = outH;
@@ -427,83 +287,11 @@ export async function prepareCrispThermalLogoDataUrl(
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, outW, outH);
-  drawCrispImage(ctx, trimmed, 0, 0, outW, outH, 1);
-
-  try {
-    const imgData = ctx.getImageData(0, 0, outW, outH);
-    const data = imgData.data;
-    const total = outW * outH;
-    const gray = new Float32Array(total);
-    let chromaticCount = 0;
-    let nonWhiteCount = 0;
-
-    for (let i = 0; i < total; i++) {
-      const idx = i * 4;
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      gray[i] = lum;
-      if (lum < 238) {
-        nonWhiteCount++;
-        if (Math.max(r, g, b) - Math.min(r, g, b) > 38) {
-          chromaticCount++;
-        }
-      }
-    }
-
-    const isLineArt = nonWhiteCount === 0 || chromaticCount / nonWhiteCount < 0.08;
-    const useSharp = mode === 'sharp' || (mode === 'auto' && isLineArt);
-
-    if (useSharp) {
-      // High-contrast crisp curve snaps JPEG line-art & thin peanut grid solidly black on pure white
-      const sharp = applyUnsharpMask(gray, outW, outH, 0.45);
-      const low = Math.max(0, contrast - 36);
-      const high = Math.min(255, contrast + 14);
-      const span = Math.max(1, high - low);
-      for (let i = 0; i < total; i++) {
-        const lum = sharp[i];
-        let v: number;
-        if (lum <= low) {
-          v = 0;
-        } else if (lum >= high) {
-          v = 255;
-        } else {
-          v = Math.round(((lum - low) / span) * 255);
-        }
-        const idx = i * 4;
-        data[idx] = v;
-        data[idx + 1] = v;
-        data[idx + 2] = v;
-        data[idx + 3] = 255;
-      }
-      ctx.putImageData(imgData, 0, 0);
-    } else if (mode === 'dither') {
-      // Crisp grayscale halftone preview aligned with thermal dither output
-      const sharp = applyUnsharpMask(gray, outW, outH, 0.45);
-      const bias = (210 - contrast) * 0.25;
-      for (let i = 0; i < total; i++) {
-        const lum = sharp[i];
-        const v =
-          lum >= 236 ? 255 : Math.max(0, Math.min(255, Math.round((lum - bias) * 1.12)));
-        const idx = i * 4;
-        data[idx] = v;
-        data[idx + 1] = v;
-        data[idx + 2] = v;
-        data[idx + 3] = 255;
-      }
-      ctx.putImageData(imgData, 0, 0);
-    }
-  } catch {
-    // Ignore pixel-read restrictions on tainted images
-  }
+  drawCrispImage(ctx, img, 0, 0, outW, outH, 1);
 
   try {
     const dataUrl = canvas.toDataURL('image/png');
     if (dataUrl.startsWith('data:')) {
-      if (thermalLogoDataUrlCache.size > 24) {
-        thermalLogoDataUrlCache.clear();
-      }
       thermalLogoDataUrlCache.set(cacheKey, dataUrl);
       return dataUrl;
     }
@@ -515,7 +303,7 @@ export async function prepareCrispThermalLogoDataUrl(
 
 export function drawCrispImage(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement | HTMLCanvasElement,
+  img: HTMLImageElement,
   x: number,
   y: number,
   dw: number,
@@ -524,8 +312,8 @@ export function drawCrispImage(
 ): void {
   const targetW = Math.max(1, Math.round(dw * dpr));
   const targetH = Math.max(1, Math.round(dh * dpr));
-  let curW = 'naturalWidth' in img ? img.naturalWidth || img.width : img.width;
-  let curH = 'naturalHeight' in img ? img.naturalHeight || img.height : img.height;
+  let curW = img.naturalWidth || img.width;
+  let curH = img.naturalHeight || img.height;
 
   if (curW <= targetW * 2 && curH <= targetH * 2) {
     ctx.save();
@@ -579,10 +367,9 @@ export async function renderTicketReceiptBlob(
 
   const itemLayouts = ticket.items.map((it) => {
     const tipo = getTicketItemTipo(it);
-    const badge = getTicketItemBadgeLabel(it);
     const label =
       tipo !== 'Venta'
-        ? `${it.cantidad} × ${it.productoNombre} [${badge}]`
+        ? `${it.cantidad} × ${it.productoNombre} [${getTicketItemTag(it)}]`
         : `${it.cantidad} × ${it.productoNombre}`;
     return {
       item: it,
@@ -780,7 +567,21 @@ export async function renderTicketReceiptBlob(
       layout.tipo === 'Cortesía'
         ? `Cortesía sin costo${layout.item.motivo ? ` · ${layout.item.motivo}` : ''}`
         : layout.tipo === 'Cambio'
-        ? `Cambio físico sin costo${layout.item.motivo ? ` · ${layout.item.motivo}` : ''}`
+        ? (() => {
+            const ref =
+              layout.item.valorReferenciaUnitario !== undefined
+                ? ` · ref. ${formatCurrency(layout.item.valorReferenciaUnitario)} c/u`
+                : '';
+            const roleTxt =
+              layout.item.cambioRol === 'Recibido'
+                ? layout.item.regresarInventario !== false
+                  ? 'Recibido (reingresa a stock)'
+                  : 'Recibido (dañado/merma)'
+                : layout.item.cambioRol === 'Entregado'
+                ? 'Entregado por cambio'
+                : 'Cambio físico sin costo';
+            return `${roleTxt}${ref}${layout.item.motivo ? ` · ${layout.item.motivo}` : ''}`;
+          })()
         : isDevolucion
         ? `Bonificación: ${formatCurrency(layout.item.precioUnitario)} c/u${
             layout.item.motivo ? ` · ${layout.item.motivo}` : ''
@@ -966,75 +767,78 @@ export async function renderThermal58mmPngBlob(
   const payment = getTicketPaymentSummary(ticket);
   const summary = getTicketSummary(ticket);
   const showClientOnTicket = ticket.mostrarClienteEnTicket !== false;
-  const dpr = 3;
-  const width = 384; // Exact 58mm printer head width (203 DPI)
-  const padX = 14;
+  const dpr = 2;
+  const width = 384; // Exact 58mm thermal width
+  const padX = 8;
   const contentW = width - padX * 2;
 
-  let logoImg: HTMLImageElement | null = null;
-  if (logoUrl) {
-    const resolvedSrc = await prepareCrispThermalLogoDataUrl(logoUrl, 960, {
-      contrast: 208,
-      mode: 'auto',
-    });
-    logoImg =
-      (await loadImageElement(resolvedSrc, false)) ||
-      (await loadImageElement(THERMAL_LOGO_PATH, false));
+  const resolvedSrc = await resolveLogoDataUrl(logoUrl);
+  const logoImg =
+    (await loadImageElement(resolvedSrc, false)) ||
+    (await loadImageElement(THERMAL_LOGO_PATH, false));
+
+  const leftZoneW = Math.round((width * 2) / 3); // 256px (2/3)
+  const logoMaxW = leftZoneW - 8;
+  const logoMaxH = 190;
+  let logoDw = 0;
+  let logoDh = 0;
+  if (logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0) {
+    const scale = Math.min(logoMaxW / logoImg.naturalWidth, logoMaxH / logoImg.naturalHeight);
+    logoDw = Math.max(48, Math.round(logoImg.naturalWidth * scale));
+    logoDh = Math.max(48, Math.round(logoImg.naturalHeight * scale));
   }
 
-  const mCanvas = document.createElement('canvas');
-  const mCtx = mCanvas.getContext('2d')!;
-  mCtx.font = '700 15px monospace';
+  const textX = leftZoneW + 4;
+  const textMaxW = width - textX - 4;
+  const measureCanvas = document.createElement('canvas');
+  const mCtx = measureCanvas.getContext('2d')!;
+  let brandFontSize = 24;
+  while (brandFontSize > 16) {
+    mCtx.font = `800 ${brandFontSize}px system-ui, -apple-system, sans-serif`;
+    if (
+      mCtx.measureText('Productos').width <= textMaxW &&
+      mCtx.measureText('Astorga').width <= textMaxW
+    ) {
+      break;
+    }
+    brandFontSize -= 1;
+  }
+  const headerH = Math.max(logoDh + 6, brandFontSize * 2.5);
 
+  mCtx.font = '700 15px system-ui, -apple-system, sans-serif';
   const itemLayouts = ticket.items.map((it) => {
     const tipo = getTicketItemTipo(it);
-    const badge = getTicketItemBadgeLabel(it);
-    const label = tipo !== 'Venta' ? `${it.productoNombre} [${badge}]` : it.productoNombre;
+    const title = tipo !== 'Venta' ? `${it.productoNombre} [${getTicketItemTag(it)}]` : it.productoNombre;
     return {
       item: it,
       tipo,
-      lines: wrapTextLines(mCtx, label, contentW),
+      lines: wrapTextLines(mCtx, title, contentW),
     };
   });
 
-  const logoTrimmed = logoImg ? getTrimmedLogoCanvas(logoImg, 2) : null;
-  let logoDw = 0;
-  let logoDh = 0;
-  if (logoTrimmed) {
-    const scale = Math.min(176 / logoTrimmed.width, 132 / logoTrimmed.height);
-    logoDw = Math.max(24, Math.round(logoTrimmed.width * scale));
-    logoDh = Math.max(24, Math.round(logoTrimmed.height * scale));
-  }
-  const contactRawLines = [
-    BUSINESS_BRANDING.name,
-    BUSINESS_BRANDING.location,
-    `IG: ${BUSINESS_BRANDING.instagram}`,
-    `Tel: ${BUSINESS_BRANDING.phone}`,
-  ];
-  const headerLineStep = 19;
-  const headerGap = 10;
-  const contactMaxW = logoTrimmed ? Math.max(80, width - padX * 2 - logoDw - headerGap) : contentW;
-  mCtx.font = '600 13px monospace';
-  const contactWrappedLines = logoTrimmed
-    ? contactRawLines.flatMap((l) => wrapTextLines(mCtx, l, contactMaxW))
-    : contactRawLines;
-  const headerTextH = contactWrappedLines.length * headerLineStep;
-  const headerH = logoTrimmed ? Math.max(logoDh, headerTextH) + 8 : headerTextH + 8;
-  const metaRowsCount = showClientOnTicket ? 4 : 3;
-  const metaH = metaRowsCount * 20 + 18;
-  const itemsH = Math.max(
-    36,
-    itemLayouts.reduce(
-      (sum, l) => sum + l.lines.length * 19 + 22 + (l.item.motivo ? 16 : 0),
-      0
-    )
+  const itemsH = itemLayouts.reduce(
+    (sum, l) => sum + l.lines.length * 19 + 24 + (l.item.motivo ? 17 : 0),
+    0
   );
   const adjH =
-    (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0 ? 19 : 0) +
-    (summary.devolucionesMonto > 0 ? 19 : 0) +
-    (summary.descuentoMonto > 0 ? 19 : 0);
-  const payH = 22 + (payment.saldoPendiente > 0 ? 36 : 0);
-  const totalHeight = 16 + headerH + 14 + metaH + 14 + itemsH + 16 + adjH + 60 + payH + 54;
+    (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0 ? 22 : 0) +
+    (summary.devolucionesMonto > 0 ? 20 : 0) +
+    (summary.descuentoMonto > 0 ? 20 : 0);
+  const metaRowsCount = 3 + (showClientOnTicket ? 1 : 0);
+  const paymentExtraH = payment.saldoPendiente > 0 ? 40 : 0;
+
+  const totalHeight =
+    16 +
+    headerH +
+    62 + // location + IG + WA
+    metaRowsCount * 20 +
+    20 +
+    Math.max(24, itemsH) +
+    20 +
+    adjH +
+    82 +
+    paymentExtraH +
+    46;
 
   const canvas = document.createElement('canvas');
   canvas.width = width * dpr;
@@ -1043,76 +847,73 @@ export async function renderThermal58mmPngBlob(
   ctx.scale(dpr, dpr);
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, totalHeight);
-  ctx.fillStyle = '#000000';
 
-  const drawDashed = (yy: number) => {
-    ctx.save();
+  let y = 12;
+
+  // Header: 2/3 left logo + 1/3 right Productos Astorga
+  if (logoImg && logoDw > 0 && logoDh > 0) {
+    const logoX = Math.max(2, Math.round((leftZoneW - 6 - logoDw) / 2));
+    const logoY = y + Math.round((headerH - logoDh) / 2);
+    drawCrispImage(ctx, logoImg, logoX, logoY, logoDw, logoDh, dpr);
+  }
+  ctx.fillStyle = '#000000';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 ${brandFontSize}px system-ui, -apple-system, sans-serif`;
+  const centerY = y + headerH / 2;
+  const lineStep = Math.round(brandFontSize * 1.18);
+  ctx.fillText('Productos', textX, centerY - lineStep * 0.5);
+  ctx.fillText('Astorga', textX, centerY + lineStep * 0.5);
+  ctx.textBaseline = 'alphabetic';
+  y += headerH + 6;
+
+  ctx.textAlign = 'center';
+  ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+  ctx.fillText(BUSINESS_BRANDING.location, width / 2, y + 12);
+  ctx.fillText(`IG: ${BUSINESS_BRANDING.instagram}`, width / 2, y + 29);
+  ctx.fillText(`Cel / WA: ${BUSINESS_BRANDING.phone}`, width / 2, y + 46);
+  y += 58;
+
+  const drawDash = () => {
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
     ctx.beginPath();
-    ctx.moveTo(padX, yy);
-    ctx.lineTo(width - padX, yy);
+    ctx.moveTo(padX, y);
+    ctx.lineTo(width - padX, y);
     ctx.stroke();
-    ctx.restore();
+    ctx.setLineDash([]);
+    y += 16;
   };
 
-  let y = 14;
-  const blockH = headerH - 8;
-  if (logoTrimmed) {
-    const logoX = padX;
-    const logoY = y + Math.round((blockH - logoDh) / 2);
-    drawCrispImage(ctx, logoTrimmed, logoX, logoY, logoDw, logoDh, dpr);
+  drawDash();
 
-    // Exact same monospace font & size as metadata / body text
-    const textX = logoX + logoDw + headerGap;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.font = '600 13px monospace';
-    const textStartY = y + Math.round((blockH - headerTextH) / 2);
-    contactWrappedLines.forEach((line, idx) => {
-      ctx.fillText(line, textX, textStartY + idx * headerLineStep);
-    });
-    ctx.textBaseline = 'alphabetic';
-  } else {
-    ctx.textAlign = 'center';
-    ctx.font = '600 13px monospace';
-    contactWrappedLines.forEach((line, idx) => {
-      ctx.fillText(line, width / 2, y + 12 + idx * headerLineStep);
-    });
-  }
-  y += headerH + 4;
-
-  drawDashed(y);
-  y += 16;
-
-  const metaRows: Array<[string, string, boolean]> = [
+  const meta: Array<[string, string, boolean]> = [
     ['Folio:', ticket.folio, true],
     ['Fecha:', formatDateShort(ticket.fecha), false],
     ...(showClientOnTicket ? [['Cliente:', ticket.clienteNombre, false] as [string, string, boolean]] : []),
     ['Ruta:', ticket.ruta, false],
   ];
-  for (const [label, value, bold] of metaRows) {
+  for (const [k, v, bold] of meta) {
     ctx.textAlign = 'left';
-    ctx.font = '700 13px monospace';
-    ctx.fillText(label, padX, y + 12);
+    ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText(k, padX, y);
     ctx.textAlign = 'right';
-    ctx.font = bold ? '800 13px monospace' : '600 13px monospace';
-    ctx.fillText(value.slice(0, 28), width - padX, y + 12);
+    ctx.font = `${bold ? '700' : '500'} 14px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(v.slice(0, 30), width - padX, y);
     y += 20;
   }
 
-  y += 6;
-  drawDashed(y);
-  y += 16;
+  y -= 4;
+  drawDash();
 
   for (const layout of itemLayouts) {
     const it = layout.item;
     ctx.textAlign = 'left';
-    ctx.font = '700 14px monospace';
+    ctx.font = '700 14px system-ui, -apple-system, sans-serif';
     for (const line of layout.lines) {
-      ctx.fillText(line, padX, y + 13);
-      y += 19;
+      ctx.fillText(line, padX, y);
+      y += 18;
     }
     const unitStr =
       layout.tipo === 'Cortesía' || layout.tipo === 'Cambio'
@@ -1122,83 +923,87 @@ export async function renderThermal58mmPngBlob(
       layout.tipo === 'Devolución'
         ? `-${formatCurrency(Math.abs(it.subtotal))}`
         : formatCurrency(it.subtotal);
-    ctx.font = '600 13px monospace';
-    ctx.fillText(`${it.cantidad} x ${unitStr}`, padX, y + 12);
+    ctx.font = '500 13.5px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${it.cantidad} x ${unitStr}`, padX, y);
     ctx.textAlign = 'right';
-    ctx.font = '700 14px monospace';
-    ctx.fillText(subStr, width - padX, y + 12);
+    ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText(subStr, width - padX, y);
     y += 22;
+
     if (it.motivo) {
       ctx.textAlign = 'left';
-      ctx.font = '500 12px monospace';
-      ctx.fillText(`(${it.motivo.slice(0, 32)})`, padX + 4, y + 8);
+      ctx.font = '500 12px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`(${it.motivo.slice(0, 36)})`, padX + 6, y - 4);
       y += 16;
     }
   }
 
-  y += 4;
-  drawDashed(y);
-  y += 16;
+  drawDash();
 
   if (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0) {
+    ctx.font = '500 13.5px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'left';
-    ctx.font = '600 13px monospace';
-    ctx.fillText('Subtotal:', padX, y + 12);
+    ctx.fillText('Subtotal:', padX, y);
     ctx.textAlign = 'right';
-    ctx.fillText(formatCurrency(summary.subtotalBruto), width - padX, y + 12);
-    y += 19;
+    ctx.fillText(formatCurrency(summary.subtotalBruto), width - padX, y);
+    y += 20;
+
     if (summary.devolucionesMonto > 0) {
       ctx.textAlign = 'left';
-      ctx.fillText('Devoluciones:', padX, y + 12);
+      ctx.fillText('Devoluciones:', padX, y);
       ctx.textAlign = 'right';
-      ctx.fillText(`-${formatCurrency(summary.devolucionesMonto)}`, width - padX, y + 12);
-      y += 19;
+      ctx.fillText(`-${formatCurrency(summary.devolucionesMonto)}`, width - padX, y);
+      y += 20;
     }
     if (summary.descuentoMonto > 0) {
+      ctx.textAlign = 'left';
       const dLabel =
         summary.descuentoTipo === 'porcentaje' && summary.descuentoValor > 0
           ? `Desc. (${summary.descuentoValor}%):`
           : 'Descuento:';
-      ctx.textAlign = 'left';
-      ctx.fillText(dLabel, padX, y + 12);
+      ctx.fillText(dLabel, padX, y);
       ctx.textAlign = 'right';
-      ctx.fillText(`-${formatCurrency(summary.descuentoMonto)}`, width - padX, y + 12);
-      y += 19;
+      ctx.fillText(`-${formatCurrency(summary.descuentoMonto)}`, width - padX, y);
+      y += 20;
     }
   }
 
+  ctx.font = '500 14px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'left';
-  ctx.font = '600 13px monospace';
-  ctx.fillText('Piezas:', padX, y + 12);
+  ctx.fillText('Piezas:', padX, y);
   ctx.textAlign = 'right';
-  ctx.font = '700 13px monospace';
-  ctx.fillText(String(ticket.totalPiezas), width - padX, y + 12);
+  ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+  ctx.fillText(String(ticket.totalPiezas), width - padX, y);
+  y += 24;
+
+  ctx.font = '800 18px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('TOTAL:', padX, y);
+  ctx.textAlign = 'right';
+  ctx.fillText(formatCurrency(ticket.totalImporte), width - padX, y);
   y += 22;
 
   ctx.textAlign = 'left';
-  ctx.font = '800 19px monospace';
-  ctx.fillText('TOTAL:', padX, y + 16);
-  ctx.textAlign = 'right';
-  ctx.fillText(formatCurrency(ticket.totalImporte), width - padX, y + 16);
-  y += 28;
+  ctx.font = '600 13.5px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`Pago: ${payment.estadoPago} (${payment.metodoPago})`, padX, y);
+  y += 19;
 
-  ctx.textAlign = 'left';
-  ctx.font = '700 12.5px monospace';
-  ctx.fillText(`Pago: ${payment.estadoPago} (${payment.metodoPago})`, padX, y + 12);
-  y += 20;
   if (payment.saldoPendiente > 0) {
-    ctx.font = '600 12.5px monospace';
-    ctx.fillText(`Abonado: ${formatCurrency(payment.montoPagado)}`, padX, y + 11);
+    ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`Abonado: ${formatCurrency(payment.montoPagado)}`, padX, y);
     y += 18;
-    ctx.font = '800 12.5px monospace';
-    ctx.fillText(`Saldo pend.: ${formatCurrency(payment.saldoPendiente)}`, padX, y + 11);
-    y += 18;
+    ctx.font = '700 13.5px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`Saldo pendiente: ${formatCurrency(payment.saldoPendiente)}`, padX, y);
+    y += 20;
   }
 
-  y += 14;
+  y += 2;
+  drawDash();
+
   ctx.textAlign = 'center';
-  ctx.font = '700 13px monospace';
-  ctx.fillText('¡Gracias por su compra!', width / 2, y + 12);
+  ctx.font = '600 13px system-ui, -apple-system, sans-serif';
+  ctx.fillText('¡Gracias por su preferencia!', width / 2, y + 2);
 
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -1212,10 +1017,9 @@ export async function renderThermal58mmPngBlob(
 }
 
 export async function shareThermal58mmPng(
-  ticket: Ticket,
-  logoUrl = THERMAL_LOGO_PATH
+  ticket: Ticket
 ): Promise<'shared' | 'downloaded'> {
-  const blob = await renderThermal58mmPngBlob(ticket, logoUrl);
+  const blob = await renderThermal58mmPngBlob(ticket, THERMAL_LOGO_PATH);
   const file = new File([blob], `Ticket-${ticket.folio}-58mm.png`, {
     type: 'image/png',
   });

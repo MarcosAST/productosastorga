@@ -43,7 +43,7 @@ import {
   buildTicketDetalleTexto,
   computeTicketItemPricing,
   computeTicketTotals,
-  getTicketItemBadgeLabel,
+  getTicketItemTag,
   getTicketItemTipo,
   getTicketSummary,
   normalizeTicketItem,
@@ -151,10 +151,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
         setResolvedLogoSrc(dataUrl);
       }
     });
-    prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960, {
-      contrast: 208,
-      mode: 'auto',
-    }).then((dataUrl) => {
+    prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960).then((dataUrl) => {
       if (active && dataUrl) {
         setResolvedThermalLogoSrc(dataUrl);
       }
@@ -238,10 +235,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
   const triggerPrintWithMode = async (mode: 'thermal' | 'standard') => {
     if (mode === 'thermal') {
-      const ensuredThermal = await prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960, {
-        contrast: 208,
-        mode: 'auto',
-      });
+      const ensuredThermal = await prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960);
       if (ensuredThermal && ensuredThermal !== resolvedThermalLogoSrc) {
         setResolvedThermalLogoSrc(ensuredThermal);
       }
@@ -339,7 +333,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     setIsGeneratingPng(true);
     setShareFeedback('');
     try {
-      const mode = await shareThermal58mmPng(ticket, THERMAL_LOGO_PATH);
+      const mode = await shareThermal58mmPng(ticket);
       setShareFeedbackType('ok');
       setShareFeedback(
         mode === 'shared'
@@ -472,11 +466,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
   const updateItemMeta = (
     index: number,
-    patch: {
-      regresarInventario?: boolean;
-      motivo?: string;
-      cambioRol?: 'recibido' | 'entregado';
-    }
+    patch: { regresarInventario?: boolean; motivo?: string }
   ) => {
     setItems((prev) =>
       prev.map((it, i) => (i === index ? { ...it, ...patch } : it))
@@ -691,165 +681,163 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
   const effectiveLogo = resolvedLogoSrc || logoUrl || DEFAULT_LOGO_PATH;
   const effectiveThermalLogo = resolvedThermalLogoSrc || THERMAL_LOGO_PATH;
-  const showClientOnThermal = ticket.mostrarClienteEnTicket !== false;
 
   const thermalPortal = createPortal(
-    <div
-      className="thermal-receipt-only"
-      aria-hidden="true"
-      style={{
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-        fontSize: '10.5px',
-        lineHeight: 1.32,
-        color: '#000000',
-        backgroundColor: '#FFFFFF',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '2mm',
-          marginBottom: 6,
-        }}
-      >
-        <img
-          src={effectiveThermalLogo}
-          alt={BUSINESS_BRANDING.name}
-          style={{
-            width: '49%',
-            flexShrink: 0,
-            maxHeight: '24mm',
-            display: 'block',
-            objectFit: 'contain',
-          }}
-        />
+    <div className="thermal-receipt-only" aria-hidden="true">
+      <div style={{ marginBottom: 6 }}>
         <div
           style={{
-            flex: 1,
-            minWidth: 0,
-            textAlign: 'left',
-            wordBreak: 'break-word',
+            display: 'grid',
+            gridTemplateColumns: '2fr 1fr',
+            alignItems: 'center',
+            gap: 4,
+            width: '100%',
+            marginBottom: 5,
           }}
         >
-          <div>{BUSINESS_BRANDING.name}</div>
-          <div>{BUSINESS_BRANDING.location}</div>
-          <div>IG: {BUSINESS_BRANDING.instagram}</div>
-          <div>Tel: {BUSINESS_BRANDING.phone}</div>
+          <div
+            style={{
+              minWidth: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <img
+              src={effectiveThermalLogo}
+              alt="Productos Astorga"
+              style={{
+                width: '100%',
+                height: 'auto',
+                maxHeight: 118,
+                objectFit: 'contain',
+                display: 'block',
+                imageRendering: 'auto',
+              }}
+            />
+          </div>
+          <div
+            style={{
+              minWidth: 0,
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+              fontWeight: 800,
+              fontSize: 11.5,
+              letterSpacing: '-0.02em',
+              lineHeight: 1.15,
+              textAlign: 'left',
+              color: '#000000',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Productos
+            <br />
+            Astorga
+          </div>
         </div>
+        <div style={{ textAlign: 'center', fontSize: 10 }}>{BUSINESS_BRANDING.location}</div>
+        <div style={{ textAlign: 'center', fontSize: 10 }}>IG: {BUSINESS_BRANDING.instagram}</div>
+        <div style={{ textAlign: 'center', fontSize: 10 }}>Cel / WA: {BUSINESS_BRANDING.phone}</div>
       </div>
-
-      <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-
-      <div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
-          <span>Folio:</span>
-          <span>{ticket.folio}</span>
+      <div style={{ borderTop: '1px dashed #000', paddingTop: 5, marginBottom: 5 }}>
+        <div>
+          <strong>Folio:</strong> {ticket.folio}
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-          <span>Fecha:</span>
-          <span>{formatDateShort(ticket.fecha)}</span>
+        <div>
+          <strong>Fecha:</strong> {formatDateShort(ticket.fecha)}
         </div>
-        {showClientOnThermal && (
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-            <span>Cliente:</span>
-            <span style={{ textAlign: 'right' }}>{ticket.clienteNombre}</span>
+        {ticket.mostrarClienteEnTicket !== false && (
+          <div>
+            <strong>Cliente:</strong> {ticket.clienteNombre}
           </div>
         )}
-        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-          <span>Ruta:</span>
-          <span>{ticket.ruta}</span>
+        <div>
+          <strong>Ruta:</strong> {ticket.ruta}
         </div>
       </div>
-
-      <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-
-      <div>
+      <div style={{ borderTop: '1px dashed #000', paddingTop: 5, marginBottom: 5 }}>
         {ticket.items.map((it, idx) => {
           const tipo = getTicketItemTipo(it);
-          const badge = getTicketItemBadgeLabel(it);
-          const isFree = tipo === 'Cortesía' || tipo === 'Cambio';
-          const isDev = tipo === 'Devolución';
           return (
             <div key={idx} style={{ marginBottom: 4 }}>
-              <div style={{ fontWeight: 700 }}>
-                {tipo !== 'Venta' ? `${it.productoNombre} [${badge}]` : it.productoNombre}
+              <div style={{ fontWeight: 600 }}>
+                {it.productoNombre}
+                {tipo !== 'Venta' ? ` [${getTicketItemTag(it)}]` : ''}
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>
-                  {it.cantidad} x {isFree ? '$0.00' : formatCurrency(it.precioUnitario)}
+                  {it.cantidad} x{' '}
+                  {tipo === 'Cortesía' || tipo === 'Cambio'
+                    ? '$0.00'
+                    : formatCurrency(it.precioUnitario)}
                 </span>
-                <span style={{ fontWeight: 700 }}>
-                  {isDev
+                <strong>
+                  {tipo === 'Devolución'
                     ? `-${formatCurrency(Math.abs(it.subtotal))}`
                     : formatCurrency(it.subtotal)}
-                </span>
+                </strong>
               </div>
-              {it.motivo && <div style={{ fontSize: '9.5px' }}>({it.motivo})</div>}
             </div>
           );
         })}
       </div>
-
-      <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-
-      {(ticketSummary.devolucionesMonto > 0 || ticketSummary.descuentoMonto > 0) && (
-        <div style={{ marginBottom: 3 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span>Subtotal:</span>
-            <span>{formatCurrency(ticketSummary.subtotalBruto)}</span>
+      <div style={{ borderTop: '1px dashed #000', paddingTop: 5, marginBottom: 6 }}>
+        {(ticketSummary.devolucionesMonto > 0 || ticketSummary.descuentoMonto > 0) && (
+          <div style={{ fontSize: 10, marginBottom: 3 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>Subtotal:</span>
+              <span>{formatCurrency(ticketSummary.subtotalBruto)}</span>
+            </div>
+            {ticketSummary.devolucionesMonto > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Devoluciones:</span>
+                <span>-{formatCurrency(ticketSummary.devolucionesMonto)}</span>
+              </div>
+            )}
+            {ticketSummary.descuentoMonto > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>
+                  Desc.
+                  {ticketSummary.descuentoTipo === 'porcentaje' &&
+                  ticketSummary.descuentoValor > 0
+                    ? ` (${ticketSummary.descuentoValor}%)`
+                    : ''}
+                  :
+                </span>
+                <span>-{formatCurrency(ticketSummary.descuentoMonto)}</span>
+              </div>
+            )}
           </div>
-          {ticketSummary.devolucionesMonto > 0 && (
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Devoluciones:</span>
-              <span>-{formatCurrency(ticketSummary.devolucionesMonto)}</span>
-            </div>
-          )}
-          {ticketSummary.descuentoMonto > 0 && (
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>
-                {ticketSummary.descuentoTipo === 'porcentaje' && ticketSummary.descuentoValor > 0
-                  ? `Desc. (${ticketSummary.descuentoValor}%):`
-                  : 'Descuento:'}
-              </span>
-              <span>-{formatCurrency(ticketSummary.descuentoMonto)}</span>
-            </div>
-          )}
+        )}
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>Piezas:</span>
+          <strong>{ticket.totalPiezas}</strong>
         </div>
-      )}
-
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-        <span>Piezas:</span>
-        <span>{ticket.totalPiezas}</span>
-      </div>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          fontWeight: 800,
-          fontSize: '13.5px',
-          marginTop: 2,
-          marginBottom: 4,
-        }}
-      >
-        <span>TOTAL:</span>
-        <span>{formatCurrency(ticket.totalImporte)}</span>
-      </div>
-      <div style={{ fontWeight: 700 }}>
-        Pago: {payment.estadoPago} ({payment.metodoPago})
-      </div>
-      {payment.saldoPendiente > 0 && (
-        <>
-          <div>Abonado: {formatCurrency(payment.montoPagado)}</div>
-          <div style={{ fontWeight: 800 }}>
-            Saldo pend.: {formatCurrency(payment.saldoPendiente)}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: 13,
+            fontWeight: 700,
+            marginTop: 2,
+          }}
+        >
+          <span>TOTAL:</span>
+          <span>{formatCurrency(ticket.totalImporte)}</span>
+        </div>
+        <div style={{ marginTop: 4, fontSize: 10 }}>
+          Pago: {payment.estadoPago} ({payment.metodoPago})
+        </div>
+        {payment.saldoPendiente > 0 && (
+          <div style={{ fontSize: 10 }}>
+            <div>Abonado: {formatCurrency(payment.montoPagado)}</div>
+            <div style={{ fontWeight: 700 }}>
+              Saldo pendiente: {formatCurrency(payment.saldoPendiente)}
+            </div>
           </div>
-        </>
-      )}
-
-      <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }} />
-      <div style={{ textAlign: 'center', fontWeight: 700, paddingBottom: 8 }}>
-        ¡Gracias por su compra!
+        )}
+      </div>
+      <div style={{ textAlign: 'center', fontSize: 10, borderTop: '1px dashed #000', paddingTop: 6 }}>
+        ¡Gracias por su preferencia!
       </div>
     </div>,
     document.body
@@ -927,7 +915,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                   {it.productoNombre}
                   {tipo !== 'Venta' && (
                     <span style={{ fontSize: 10, fontWeight: 700, marginLeft: 5 }}>
-                      [{getTicketItemBadgeLabel(it)}]
+                      [{getTicketItemTag(it)}]
                     </span>
                   )}
                 </td>
@@ -1142,12 +1130,12 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                           ? 'bg-red-50 text-red-700 border border-red-200'
                                           : tipo === 'Cortesía'
                                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                          : it.cambioRol === 'recibido'
+                                          : it.cambioRol === 'Recibido'
                                           ? 'bg-amber-50 text-amber-800 border border-amber-200'
                                           : 'bg-sky-50 text-sky-700 border border-sky-200'
                                       }`}
                                     >
-                                      {getTicketItemBadgeLabel(it)}
+                                      {getTicketItemTag(it)}
                                     </span>
                                   )}
                                 </div>
@@ -1900,36 +1888,16 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                             </div>
 
                             {tipo !== 'Venta' && (
-                              <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1.5 border-t border-[#F4F1EB] flex-wrap">
-                                {tipo === 'Cambio' && (
-                                  <select
-                                    value={it.cambioRol || ''}
-                                    onChange={(e) =>
-                                      updateItemMeta(idx, {
-                                        cambioRol:
-                                          e.target.value === 'recibido' ||
-                                          e.target.value === 'entregado'
-                                            ? e.target.value
-                                            : undefined,
-                                      })
-                                    }
-                                    aria-label="Rol del producto en cambio"
-                                    className="h-8 rounded-lg border border-sky-200 bg-sky-50 px-2 text-[11px] font-semibold text-sky-900"
-                                  >
-                                    <option value="">Cambio directo</option>
-                                    <option value="recibido">Recibe cliente</option>
-                                    <option value="entregado">Entrega negocio</option>
-                                  </select>
-                                )}
+                              <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1.5 border-t border-[#F4F1EB]">
                                 {(tipo === 'Devolución' ||
-                                  (tipo === 'Cambio' && it.cambioRol !== 'entregado')) && (
+                                  (tipo === 'Cambio' && it.cambioRol !== 'Entregado')) && (
                                   <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#49403A] cursor-pointer shrink-0">
                                     <input
                                       type="checkbox"
                                       checked={
                                         it.regresarInventario !== undefined
                                           ? it.regresarInventario
-                                          : tipo === 'Devolución'
+                                          : tipo === 'Devolución' || it.cambioRol === 'Recibido'
                                       }
                                       onChange={(e) =>
                                         updateItemMeta(idx, {
@@ -1941,6 +1909,8 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                     <span>
                                       {tipo === 'Devolución'
                                         ? 'Reingresar a stock'
+                                        : it.cambioRol === 'Recibido'
+                                        ? 'Buen estado (reingresa a stock)'
                                         : 'Pieza recibida apta'}
                                     </span>
                                   </label>

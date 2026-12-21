@@ -55,7 +55,7 @@ import { getTicketPaymentSummary, roundMoney } from '../utils/paymentHelpers';
 import {
   computeTicketItemPricing,
   computeTicketTotals,
-  getTicketItemBadgeLabel,
+  getTicketItemTag,
   getTicketItemTipo,
   getTicketJornadaSoldDelta,
   getTicketSummary,
@@ -98,6 +98,15 @@ function saveClientProductsMemory(data: Record<string, string[]>): void {
   } catch {
     // ignore storage errors
   }
+}
+
+interface CambioDraftLine {
+  key: string;
+  productoId: string;
+  productoNombre: string;
+  cantidad: number;
+  precioRef: number;
+  regresarInventario: boolean;
 }
 
 interface NuevoPedidoViewProps {
@@ -155,30 +164,18 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
   const [adjUnitPrice, setAdjUnitPrice] = useState('');
   const [adjRegresarInv, setAdjRegresarInv] = useState(true);
   const [adjMotivo, setAdjMotivo] = useState('');
-  const [cambioRecibidos, setCambioRecibidos] = useState<
-    Array<{
-      productoId: string;
-      productoNombre: string;
-      cantidad: number;
-      valorUnitario: number;
-      regresarInventario: boolean;
-    }>
-  >([]);
-  const [cambioEntregados, setCambioEntregados] = useState<
-    Array<{
-      productoId: string;
-      productoNombre: string;
-      cantidad: number;
-      valorUnitario: number;
-    }>
-  >([]);
-  const [cambioRecProductId, setCambioRecProductId] = useState('');
+
+  // Multi-product equivalent exchange (Cambio) builder state
+  const [cambioRecibidos, setCambioRecibidos] = useState<CambioDraftLine[]>([]);
+  const [cambioEntregados, setCambioEntregados] = useState<CambioDraftLine[]>([]);
+  const [cambioRecProdId, setCambioRecProdId] = useState('');
   const [cambioRecQty, setCambioRecQty] = useState('1');
   const [cambioRecPrice, setCambioRecPrice] = useState('');
-  const [cambioRecApta, setCambioRecApta] = useState(false);
-  const [cambioEntProductId, setCambioEntProductId] = useState('');
+  const [cambioRecBuenEstado, setCambioRecBuenEstado] = useState(true);
+  const [cambioEntProdId, setCambioEntProdId] = useState('');
   const [cambioEntQty, setCambioEntQty] = useState('1');
   const [cambioEntPrice, setCambioEntPrice] = useState('');
+  const [cambioMotivo, setCambioMotivo] = useState('');
 
   const [showDiscountForm, setShowDiscountForm] = useState(false);
   const [descuentoTipo, setDescuentoTipo] = useState<DescuentoTipo>('monto');
@@ -522,27 +519,225 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
     setAdjMode(mode);
     const defaultProdId =
       rememberedClientProductIds[0] || activeProducts[0]?.id || '';
-    const secondProdId = activeProducts.find((p) => p.id !== defaultProdId)?.id || defaultProdId;
-    setAdjProductId(defaultProdId);
-    setAdjQty('1');
     const prod = activeProducts.find((p) => p.id === defaultProdId);
-    const secondProd = activeProducts.find((p) => p.id === secondProdId);
-    setAdjUnitPrice(
-      mode === 'Devolución' && prod ? String(getCatalogPrice(prod)) : '0'
-    );
-    setAdjRegresarInv(mode === 'Devolución');
-    setAdjMotivo('');
+    const defaultPrice = prod ? String(getCatalogPrice(prod)) : '0';
     if (mode === 'Cambio') {
       setCambioRecibidos([]);
       setCambioEntregados([]);
-      setCambioRecProductId(defaultProdId);
+      setCambioRecProdId(defaultProdId);
       setCambioRecQty('1');
-      setCambioRecPrice(prod ? String(getCatalogPrice(prod)) : '0');
-      setCambioRecApta(false);
-      setCambioEntProductId(secondProdId);
+      setCambioRecPrice(defaultPrice);
+      setCambioRecBuenEstado(true);
+      setCambioEntProdId(defaultProdId);
       setCambioEntQty('1');
-      setCambioEntPrice(secondProd ? String(getCatalogPrice(secondProd)) : '0');
+      setCambioEntPrice(defaultPrice);
+      setCambioMotivo('');
+      return;
     }
+    setAdjProductId(defaultProdId);
+    setAdjQty('1');
+    setAdjUnitPrice(mode === 'Devolución' && prod ? defaultPrice : '0');
+    setAdjRegresarInv(mode === 'Devolución');
+    setAdjMotivo('');
+  };
+
+  const cambioTotalRecibido = useMemo(
+    () =>
+      roundMoney(
+        cambioRecibidos.reduce(
+          (sum, line) => sum + roundMoney(line.cantidad * line.precioRef),
+          0
+        )
+      ),
+    [cambioRecibidos]
+  );
+
+  const cambioTotalEntregado = useMemo(
+    () =>
+      roundMoney(
+        cambioEntregados.reduce(
+          (sum, line) => sum + roundMoney(line.cantidad * line.precioRef),
+          0
+        )
+      ),
+    [cambioEntregados]
+  );
+
+  const cambioDiff = roundMoney(cambioTotalRecibido - cambioTotalEntregado);
+  const cambioIsBalanced =
+    cambioRecibidos.length > 0 &&
+    cambioEntregados.length > 0 &&
+    Math.abs(cambioDiff) < 0.01;
+
+  const selectedCambioEntProd = activeProducts.find((p) => p.id === cambioEntProdId);
+  const selectedCambioEntUnitPrice = roundMoney(
+    Math.max(
+      0,
+      parseFloat(cambioEntPrice) ||
+        (selectedCambioEntProd ? getCatalogPrice(selectedCambioEntProd) : 0)
+    )
+  );
+  const cambioSuggestedExactQty =
+    cambioDiff > 0.009 && selectedCambioEntUnitPrice > 0
+      ? (() => {
+          const roundedQty = Math.round(cambioDiff / selectedCambioEntUnitPrice);
+          if (
+            roundedQty >= 1 &&
+            Math.abs(roundMoney(roundedQty * selectedCambioEntUnitPrice) - cambioDiff) < 0.01
+          ) {
+            return roundedQty;
+          }
+          return null;
+        })()
+      : null;
+
+  const handleSelectCambioRecProduct = (prodId: string) => {
+    setCambioRecProdId(prodId);
+    const prod = activeProducts.find((p) => p.id === prodId);
+    if (prod) {
+      setCambioRecPrice(String(getCatalogPrice(prod)));
+    }
+  };
+
+  const handleSelectCambioEntProduct = (prodId: string) => {
+    setCambioEntProdId(prodId);
+    const prod = activeProducts.find((p) => p.id === prodId);
+    if (prod) {
+      setCambioEntPrice(String(getCatalogPrice(prod)));
+    }
+  };
+
+  const handleAddCambioRecibido = () => {
+    if (!cambioRecProdId) return;
+    const prod = activeProducts.find((p) => p.id === cambioRecProdId);
+    if (!prod) return;
+    const qty = Math.max(1, parseInt(cambioRecQty, 10) || 1);
+    const rawPrice =
+      cambioRecPrice.trim() !== ''
+        ? parseFloat(cambioRecPrice)
+        : getCatalogPrice(prod);
+    const precioRef = roundMoney(Math.max(0, Number.isFinite(rawPrice) ? rawPrice : 0));
+    setCambioRecibidos((prev) => {
+      const existingIdx = prev.findIndex(
+        (line) =>
+          line.productoId === prod.id &&
+          Math.abs(line.precioRef - precioRef) < 0.009 &&
+          line.regresarInventario === cambioRecBuenEstado
+      );
+      if (existingIdx >= 0) {
+        return prev.map((line, i) =>
+          i === existingIdx ? { ...line, cantidad: line.cantidad + qty } : line
+        );
+      }
+      return [
+        ...prev,
+        {
+          key: `rec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          productoId: prod.id,
+          productoNombre: prod.nombre,
+          cantidad: qty,
+          precioRef,
+          regresarInventario: cambioRecBuenEstado,
+        },
+      ];
+    });
+    setCambioRecQty('1');
+  };
+
+  const handleToggleCambioRecBuenEstado = (key: string) => {
+    setCambioRecibidos((prev) =>
+      prev.map((line) =>
+        line.key === key
+          ? { ...line, regresarInventario: !line.regresarInventario }
+          : line
+      )
+    );
+  };
+
+  const handleRemoveCambioRecibido = (key: string) => {
+    setCambioRecibidos((prev) => prev.filter((line) => line.key !== key));
+  };
+
+  const handleAddCambioEntregado = (qtyOverride?: number) => {
+    if (!cambioEntProdId) return;
+    const prod = activeProducts.find((p) => p.id === cambioEntProdId);
+    if (!prod) return;
+    const qty = Math.max(1, qtyOverride ?? (parseInt(cambioEntQty, 10) || 1));
+    const rawPrice =
+      cambioEntPrice.trim() !== ''
+        ? parseFloat(cambioEntPrice)
+        : getCatalogPrice(prod);
+    const precioRef = roundMoney(Math.max(0, Number.isFinite(rawPrice) ? rawPrice : 0));
+    setCambioEntregados((prev) => {
+      const existingIdx = prev.findIndex(
+        (line) =>
+          line.productoId === prod.id &&
+          Math.abs(line.precioRef - precioRef) < 0.009
+      );
+      if (existingIdx >= 0) {
+        return prev.map((line, i) =>
+          i === existingIdx ? { ...line, cantidad: line.cantidad + qty } : line
+        );
+      }
+      return [
+        ...prev,
+        {
+          key: `ent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          productoId: prod.id,
+          productoNombre: prod.nombre,
+          cantidad: qty,
+          precioRef,
+          regresarInventario: false,
+        },
+      ];
+    });
+    setCambioEntQty('1');
+  };
+
+  const handleRemoveCambioEntregado = (key: string) => {
+    setCambioEntregados((prev) => prev.filter((line) => line.key !== key));
+  };
+
+  const handleConfirmCambio = () => {
+    if (!cambioIsBalanced) return;
+    const grupoId = `CHG-${Date.now()}`;
+    const motivoTrim = cambioMotivo.trim();
+    const newItems: TicketItem[] = [
+      ...cambioRecibidos.map((line) =>
+        normalizeTicketItem({
+          productoId: line.productoId,
+          productoNombre: line.productoNombre,
+          cantidad: line.cantidad,
+          precioUnitario: 0,
+          subtotal: 0,
+          tipoItem: 'Cambio',
+          cambioRol: 'Recibido',
+          cambioGrupoId: grupoId,
+          valorReferenciaUnitario: line.precioRef,
+          regresarInventario: line.regresarInventario,
+          ...(motivoTrim ? { motivo: motivoTrim } : {}),
+        })
+      ),
+      ...cambioEntregados.map((line) =>
+        normalizeTicketItem({
+          productoId: line.productoId,
+          productoNombre: line.productoNombre,
+          cantidad: line.cantidad,
+          precioUnitario: 0,
+          subtotal: 0,
+          tipoItem: 'Cambio',
+          cambioRol: 'Entregado',
+          cambioGrupoId: grupoId,
+          valorReferenciaUnitario: line.precioRef,
+          ...(motivoTrim ? { motivo: motivoTrim } : {}),
+        })
+      ),
+    ];
+    setAdjustmentLines((prev) => [...prev, ...newItems]);
+    setCambioRecibidos([]);
+    setCambioEntregados([]);
+    setCambioMotivo('');
+    setAdjMode(null);
   };
 
   const handleSelectAdjProduct = (prodId: string) => {
@@ -551,143 +746,6 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
     if (adjMode === 'Devolución' && prod) {
       setAdjUnitPrice(String(getCatalogPrice(prod)));
     }
-  };
-
-  const cambioRecibidoTotal = useMemo(
-    () =>
-      roundMoney(
-        cambioRecibidos.reduce(
-          (sum, item) => sum + item.cantidad * item.valorUnitario,
-          0
-        )
-      ),
-    [cambioRecibidos]
-  );
-
-  const cambioEntregadoTotal = useMemo(
-    () =>
-      roundMoney(
-        cambioEntregados.reduce(
-          (sum, item) => sum + item.cantidad * item.valorUnitario,
-          0
-        )
-      ),
-    [cambioEntregados]
-  );
-
-  const cambioDiff = roundMoney(cambioRecibidoTotal - cambioEntregadoTotal);
-  const isCambioEquivalente =
-    cambioRecibidos.length > 0 &&
-    cambioEntregados.length > 0 &&
-    Math.abs(cambioDiff) <= 0.01;
-
-  const handleAddCambioRecibido = () => {
-    const prod = activeProducts.find((p) => p.id === cambioRecProductId);
-    if (!prod) return;
-    const qty = Math.max(1, parseInt(cambioRecQty, 10) || 1);
-    const unit = roundMoney(Math.max(0, parseFloat(cambioRecPrice) || 0));
-    setCambioRecibidos((prev) => {
-      const idx = prev.findIndex(
-        (x) =>
-          x.productoId === prod.id &&
-          Math.abs(x.valorUnitario - unit) < 0.005 &&
-          x.regresarInventario === cambioRecApta
-      );
-      if (idx >= 0) {
-        return prev.map((x, i) =>
-          i === idx ? { ...x, cantidad: x.cantidad + qty } : x
-        );
-      }
-      return [
-        ...prev,
-        {
-          productoId: prod.id,
-          productoNombre: prod.nombre,
-          cantidad: qty,
-          valorUnitario: unit,
-          regresarInventario: cambioRecApta,
-        },
-      ];
-    });
-    setCambioRecQty('1');
-  };
-
-  const handleAddCambioEntregado = () => {
-    const prod = activeProducts.find((p) => p.id === cambioEntProductId);
-    if (!prod) return;
-    const qty = Math.max(1, parseInt(cambioEntQty, 10) || 1);
-    const unit = roundMoney(Math.max(0, parseFloat(cambioEntPrice) || 0));
-    setCambioEntregados((prev) => {
-      const idx = prev.findIndex(
-        (x) => x.productoId === prod.id && Math.abs(x.valorUnitario - unit) < 0.005
-      );
-      if (idx >= 0) {
-        return prev.map((x, i) =>
-          i === idx ? { ...x, cantidad: x.cantidad + qty } : x
-        );
-      }
-      return [
-        ...prev,
-        {
-          productoId: prod.id,
-          productoNombre: prod.nombre,
-          cantidad: qty,
-          valorUnitario: unit,
-        },
-      ];
-    });
-    setCambioEntQty('1');
-  };
-
-  const handleMatchCambioOneToOne = () => {
-    if (cambioRecibidos.length === 0) return;
-    setCambioEntregados(
-      cambioRecibidos.map((item) => ({
-        productoId: item.productoId,
-        productoNombre: item.productoNombre,
-        cantidad: item.cantidad,
-        valorUnitario: item.valorUnitario,
-      }))
-    );
-  };
-
-  const handleConfirmCambioEquivalente = () => {
-    if (!isCambioEquivalente) return;
-    const motivoClean = adjMotivo.trim();
-    const newItems: TicketItem[] = [
-      ...cambioRecibidos.map((rec) =>
-        normalizeTicketItem({
-          productoId: rec.productoId,
-          productoNombre: rec.productoNombre,
-          cantidad: rec.cantidad,
-          precioUnitario: 0,
-          subtotal: 0,
-          tipoItem: 'Cambio',
-          cambioRol: 'recibido',
-          cambioValorUnitario: rec.valorUnitario,
-          regresarInventario: rec.regresarInventario,
-          ...(motivoClean ? { motivo: motivoClean } : {}),
-        })
-      ),
-      ...cambioEntregados.map((ent) =>
-        normalizeTicketItem({
-          productoId: ent.productoId,
-          productoNombre: ent.productoNombre,
-          cantidad: ent.cantidad,
-          precioUnitario: 0,
-          subtotal: 0,
-          tipoItem: 'Cambio',
-          cambioRol: 'entregado',
-          cambioValorUnitario: ent.valorUnitario,
-          ...(motivoClean ? { motivo: motivoClean } : {}),
-        })
-      ),
-    ];
-    setAdjustmentLines((prev) => [...prev, ...newItems]);
-    setCambioRecibidos([]);
-    setCambioEntregados([]);
-    setAdjMotivo('');
-    setAdjMode(null);
   };
 
   const handleAddAdjustmentLine = () => {
@@ -711,7 +769,9 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
       precioUnitario,
       subtotal,
       tipoItem: adjMode,
-      ...(adjMode === 'Devolución' ? { regresarInventario: adjRegresarInv } : {}),
+      ...(adjMode === 'Devolución'
+        ? { regresarInventario: adjRegresarInv }
+        : {}),
       ...(adjMotivo.trim() ? { motivo: adjMotivo.trim() } : {}),
     });
     setAdjustmentLines((prev) => [...prev, newItem]);
@@ -720,7 +780,13 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
   };
 
   const removeAdjustmentLine = (index: number) => {
-    setAdjustmentLines((prev) => prev.filter((_, i) => i !== index));
+    setAdjustmentLines((prev) => {
+      const target = prev[index];
+      if (target?.cambioGrupoId) {
+        return prev.filter((item) => item.cambioGrupoId !== target.cambioGrupoId);
+      }
+      return prev.filter((_, i) => i !== index);
+    });
   };
 
   const estimatedNextFolio = useMemo(
@@ -990,6 +1056,9 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
         setCustomPrices({});
         setAdjustmentLines([]);
         setAdjMode(null);
+        setCambioRecibidos([]);
+        setCambioEntregados([]);
+        setCambioMotivo('');
         setShowDiscountForm(false);
         setDescuentoValor('');
         setDescuentoMotivo('');
@@ -1259,7 +1328,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                 setIsPrintingBt(true);
                 setBtFeedback(null);
                 try {
-                  const name = await printTicketBluetooth(synced);
+                  const name = await printTicketBluetooth(synced, THERMAL_LOGO_PATH);
                   setBtFeedback({
                     type: 'ok',
                     msg: `Ticket enviado por Bluetooth a ${name}.`,
@@ -1421,7 +1490,7 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                             {it.productoNombre}
                             {tipo !== 'Venta' && (
                               <span style={{ fontSize: 10, fontWeight: 700, marginLeft: 4 }}>
-                                [{getTicketItemBadgeLabel(it)}]
+                                [{getTicketItemTag(it)}]
                               </span>
                             )}
                           </td>
@@ -2224,11 +2293,10 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
 
               {adjustmentLines.map((adj, idx) => {
                 const tipo = getTicketItemTipo(adj);
-                const badgeLabel = getTicketItemBadgeLabel(adj);
-                const cambioValTotal =
-                  tipo === 'Cambio' && adj.cambioValorUnitario
-                    ? roundMoney(adj.cantidad * adj.cambioValorUnitario)
-                    : 0;
+                const refTotal =
+                  adj.valorReferenciaUnitario !== undefined
+                    ? roundMoney(adj.cantidad * adj.valorReferenciaUnitario)
+                    : null;
                 return (
                   <div
                     key={`adj-${idx}-${adj.productoId}`}
@@ -2242,12 +2310,12 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                               ? 'bg-red-50 text-red-700 border border-red-200'
                               : tipo === 'Cortesía'
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : adj.cambioRol === 'recibido'
+                              : adj.cambioRol === 'Recibido'
                               ? 'bg-amber-50 text-amber-800 border border-amber-200'
                               : 'bg-sky-50 text-sky-700 border border-sky-200'
                           }`}
                         >
-                          {badgeLabel}
+                          {getTicketItemTag(adj)}
                         </span>
                         <p className="text-sm font-semibold text-[#1F1A17] truncate">
                           {adj.productoNombre}
@@ -2260,12 +2328,14 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                               adj.regresarInventario !== false ? 'Reingresa a stock' : 'Merma/dañado'
                             }`
                           : tipo === 'Cambio'
-                          ? adj.cambioRol === 'recibido'
-                            ? `${cambioValTotal > 0 ? ` · Valor ref. ${formatCurrency(cambioValTotal)}` : ''} · ${
-                                adj.regresarInventario ? 'Apta (reingresa)' : 'Dañada/merma'
+                          ? adj.cambioRol === 'Recibido'
+                            ? `${refTotal !== null ? ` · ref. ${formatCurrency(refTotal)}` : ''} · ${
+                                adj.regresarInventario !== false
+                                  ? `Reingresa +${adj.cantidad}`
+                                  : 'Merma (0)'
                               }`
-                            : adj.cambioRol === 'entregado'
-                            ? `${cambioValTotal > 0 ? ` · Valor ref. ${formatCurrency(cambioValTotal)}` : ''} · Sale de stock`
+                            : adj.cambioRol === 'Entregado'
+                            ? `${refTotal !== null ? ` · ref. ${formatCurrency(refTotal)}` : ''} · Sale -${adj.cantidad}`
                             : ` · ${adj.regresarInventario ? 'Pieza apta' : 'Pieza dañada (sale reemplazo)'}`
                           : ' · Sin costo'}
                         {adj.motivo ? ` · ${adj.motivo}` : ''}
@@ -2284,7 +2354,16 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                       <button
                         type="button"
                         onClick={() => removeAdjustmentLine(idx)}
-                        aria-label={`Quitar ${tipo} de ${adj.productoNombre}`}
+                        title={
+                          adj.cambioGrupoId
+                            ? 'Quitar todo este intercambio de cambio'
+                            : `Quitar ${tipo}`
+                        }
+                        aria-label={
+                          adj.cambioGrupoId
+                            ? `Quitar grupo de cambio de ${adj.productoNombre}`
+                            : `Quitar ${tipo} de ${adj.productoNombre}`
+                        }
                         className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#8C7E73] hover:text-red-700 hover:bg-red-50"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -2349,7 +2428,287 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
               </button>
             </div>
 
-            {adjMode && adjMode !== 'Cambio' && (
+            {adjMode === 'Cambio' ? (
+              <div className="rounded-xl border border-sky-200 bg-[#F7FAFC] p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-[#1F1A17] block">
+                      Cambio por equivalencia ($0.00)
+                    </span>
+                    <span className="text-[11px] text-[#6E6259]">
+                      Agrega productos recibidos y productos a entregar del mismo valor total.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAdjMode(null)}
+                    className="text-xs font-semibold text-[#6E6259] hover:text-[#1F1A17] shrink-0"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+
+                {/* 1. Productos recibidos */}
+                <div className="rounded-lg border border-amber-200 bg-white p-2.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wide">
+                      1. Recibidos del cliente
+                    </span>
+                    <span className="text-xs font-bold text-amber-800 tabular-nums">
+                      {formatCurrency(cambioTotalRecibido)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <select
+                      value={cambioRecProdId}
+                      onChange={(e) => handleSelectCambioRecProduct(e.target.value)}
+                      className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs text-[#1F1A17]"
+                    >
+                      {activeProducts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.nombre} ({formatCurrency(getCatalogPrice(p))})
+                        </option>
+                      ))}
+                    </select>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        type="number"
+                        min="1"
+                        inputMode="numeric"
+                        value={cambioRecQty}
+                        onChange={(e) => setCambioRecQty(e.target.value)}
+                        placeholder="Pzas"
+                        aria-label="Cantidad recibida"
+                        className="h-9 rounded-lg border border-[#D8D1C7] bg-white px-2 text-xs font-bold text-[#1F1A17] tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        inputMode="decimal"
+                        value={cambioRecPrice}
+                        onChange={(e) => setCambioRecPrice(e.target.value)}
+                        placeholder="$ Ref."
+                        aria-label="Valor unitario de referencia recibido"
+                        className="h-9 rounded-lg border border-[#D8D1C7] bg-white px-2 text-xs font-mono font-bold text-[#1F1A17] tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        disabled={!cambioRecProdId}
+                        onClick={handleAddCambioRecibido}
+                        className="h-9 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 disabled:opacity-40"
+                      >
+                        + Recibir
+                      </button>
+                    </div>
+                    <label className="flex items-center gap-2 text-[11px] text-[#49403A] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cambioRecBuenEstado}
+                        onChange={(e) => setCambioRecBuenEstado(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-amber-600"
+                      />
+                      <span>En buen estado (reingresa a inventario vendible)</span>
+                    </label>
+                  </div>
+
+                  {cambioRecibidos.length > 0 && (
+                    <div className="divide-y divide-[#F0ECE4] border-t border-[#F0ECE4] pt-1">
+                      {cambioRecibidos.map((line) => (
+                        <div
+                          key={line.key}
+                          className="py-1.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-[#1F1A17] truncate">
+                              {line.cantidad}× {line.productoNombre}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#6E6259] tabular-nums">
+                              <span>{formatCurrency(line.precioRef)} c/u</span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCambioRecBuenEstado(line.key)}
+                                className={`font-bold underline ${
+                                  line.regresarInventario ? 'text-emerald-700' : 'text-red-700'
+                                }`}
+                              >
+                                {line.regresarInventario
+                                  ? `Reingresa +${line.cantidad}`
+                                  : 'Merma (0)'}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-xs font-bold text-[#1F1A17] tabular-nums">
+                              {formatCurrency(roundMoney(line.cantidad * line.precioRef))}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCambioRecibido(line.key)}
+                              aria-label={`Quitar recibido ${line.productoNombre}`}
+                              className="p-1 text-[#8C7E73] hover:text-red-700"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. Productos a entregar */}
+                <div className="rounded-lg border border-sky-200 bg-white p-2.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-sky-800 uppercase tracking-wide">
+                      2. Productos a entregar
+                    </span>
+                    <span className="text-xs font-bold text-sky-800 tabular-nums">
+                      {formatCurrency(cambioTotalEntregado)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <select
+                      value={cambioEntProdId}
+                      onChange={(e) => handleSelectCambioEntProduct(e.target.value)}
+                      className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs text-[#1F1A17]"
+                    >
+                      {activeProducts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.nombre} ({formatCurrency(getCatalogPrice(p))})
+                        </option>
+                      ))}
+                    </select>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        type="number"
+                        min="1"
+                        inputMode="numeric"
+                        value={cambioEntQty}
+                        onChange={(e) => setCambioEntQty(e.target.value)}
+                        placeholder="Pzas"
+                        aria-label="Cantidad a entregar"
+                        className="h-9 rounded-lg border border-[#D8D1C7] bg-white px-2 text-xs font-bold text-[#1F1A17] tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        inputMode="decimal"
+                        value={cambioEntPrice}
+                        onChange={(e) => setCambioEntPrice(e.target.value)}
+                        placeholder="$ Ref."
+                        aria-label="Valor unitario de referencia entregado"
+                        className="h-9 rounded-lg border border-[#D8D1C7] bg-white px-2 text-xs font-mono font-bold text-[#1F1A17] tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        disabled={!cambioEntProdId}
+                        onClick={() => handleAddCambioEntregado()}
+                        className="h-9 rounded-lg bg-sky-700 text-white text-xs font-bold hover:bg-sky-800 disabled:opacity-40"
+                      >
+                        + Entregar
+                      </button>
+                    </div>
+                    {cambioSuggestedExactQty !== null && (
+                      <button
+                        type="button"
+                        onClick={() => handleAddCambioEntregado(cambioSuggestedExactQty)}
+                        className="w-full min-h-[30px] rounded-md border border-sky-300 bg-sky-50 text-sky-800 text-[11px] font-bold hover:bg-sky-100"
+                      >
+                        Completar diferencia (+{cambioSuggestedExactQty} pza
+                        {cambioSuggestedExactQty === 1 ? '' : 's'} ={' '}
+                        {formatCurrency(cambioDiff)})
+                      </button>
+                    )}
+                  </div>
+
+                  {cambioEntregados.length > 0 && (
+                    <div className="divide-y divide-[#F0ECE4] border-t border-[#F0ECE4] pt-1">
+                      {cambioEntregados.map((line) => (
+                        <div
+                          key={line.key}
+                          className="py-1.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-[#1F1A17] truncate">
+                              {line.cantidad}× {line.productoNombre}
+                            </p>
+                            <p className="text-[10px] text-[#6E6259] tabular-nums">
+                              {formatCurrency(line.precioRef)} c/u · Sale -{line.cantidad}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-xs font-bold text-[#1F1A17] tabular-nums">
+                              {formatCurrency(roundMoney(line.cantidad * line.precioRef))}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCambioEntregado(line.key)}
+                              aria-label={`Quitar entregado ${line.productoNombre}`}
+                              className="p-1 text-[#8C7E73] hover:text-red-700"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Equivalence Summary */}
+                <div
+                  className={`rounded-lg border px-2.5 py-2 text-xs space-y-1 ${
+                    cambioIsBalanced
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                      : cambioRecibidos.length === 0 && cambioEntregados.length === 0
+                      ? 'border-[#D8D1C7] bg-white text-[#6E6259]'
+                      : 'border-amber-300 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 tabular-nums">
+                    <span>Recibido: <strong>{formatCurrency(cambioTotalRecibido)}</strong></span>
+                    <span>A entregar: <strong>{formatCurrency(cambioTotalEntregado)}</strong></span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-current/15 font-bold">
+                    <span>
+                      {cambioIsBalanced
+                        ? 'Valores iguales — listo ($0.00)'
+                        : cambioRecibidos.length === 0
+                        ? 'Agrega al menos un producto recibido'
+                        : cambioEntregados.length === 0
+                        ? 'Agrega al menos un producto a entregar'
+                        : cambioDiff > 0
+                        ? `Faltan ${formatCurrency(cambioDiff)} por entregar`
+                        : `Sobran ${formatCurrency(Math.abs(cambioDiff))} por entregar`}
+                    </span>
+                    <span className="tabular-nums">
+                      Dif.: {formatCurrency(Math.abs(cambioDiff))}
+                    </span>
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  value={cambioMotivo}
+                  onChange={(e) => setCambioMotivo(e.target.value)}
+                  placeholder="Motivo del cambio (opcional, ej. Cambio de sabor, caducado...)"
+                  className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs text-[#1F1A17]"
+                />
+
+                <button
+                  type="button"
+                  disabled={!cambioIsBalanced}
+                  onClick={handleConfirmCambio}
+                  className="w-full min-h-[38px] rounded-lg bg-sky-700 text-white text-xs font-bold hover:bg-sky-800 disabled:opacity-40"
+                >
+                  Confirmar Cambio ($0.00)
+                </button>
+              </div>
+            ) : adjMode && (
               <div className="rounded-xl border border-[#D8D1C7] bg-[#FAF8F5] p-3 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-[#1F1A17]">
@@ -2425,25 +2784,26 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                 </div>
 
                 {adjMode === 'Devolución' && (
-                  <input
-                    type="text"
-                    value={adjMotivo}
-                    onChange={(e) => setAdjMotivo(e.target.value)}
-                    placeholder="Motivo opcional (ej. Caducado, mal estado...)"
-                    className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs text-[#1F1A17]"
-                  />
-                )}
-
-                {adjMode === 'Devolución' && (
-                  <label className="flex items-center gap-2 text-xs text-[#49403A] cursor-pointer">
+                  <>
                     <input
-                      type="checkbox"
-                      checked={adjRegresarInv}
-                      onChange={(e) => setAdjRegresarInv(e.target.checked)}
-                      className="h-4 w-4 accent-[var(--theme-primary)]"
+                      type="text"
+                      value={adjMotivo}
+                      onChange={(e) => setAdjMotivo(e.target.value)}
+                      placeholder="Motivo opcional (ej. Caducado, mal estado...)"
+                      className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs text-[#1F1A17]"
                     />
-                    <span>Mercancía en buen estado (reingresar a inventario vendible)</span>
-                  </label>
+                    <label className="flex items-center gap-2 text-xs text-[#49403A] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={adjRegresarInv}
+                        onChange={(e) => setAdjRegresarInv(e.target.checked)}
+                        className="h-4 w-4 accent-[var(--theme-primary)]"
+                      />
+                      <span>
+                        Mercancía en buen estado (reingresar a inventario vendible)
+                      </span>
+                    </label>
+                  </>
                 )}
 
                 <button
@@ -2453,362 +2813,6 @@ export const NuevoPedidoView: React.FC<NuevoPedidoViewProps> = ({
                   className="w-full min-h-[38px] rounded-lg bg-[var(--theme-primary)] text-white text-xs font-bold hover:bg-[var(--theme-primary-hover)] disabled:opacity-40"
                 >
                   Agregar {adjMode}
-                </button>
-              </div>
-            )}
-
-            {adjMode === 'Cambio' && (
-              <div className="rounded-xl border border-sky-200 bg-[#FAF8F5] p-3.5 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-bold text-[#1F1A17] block">
-                      Cambio por equivalencia de precio
-                    </span>
-                    <span className="text-[11px] text-[#6E6259]">
-                      Combina productos recibidos y entregados hasta igualar su valor.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setAdjMode(null)}
-                    className="text-xs font-semibold text-[#6E6259] hover:text-[#1F1A17] shrink-0"
-                  >
-                    Cerrar
-                  </button>
-                </div>
-
-                {/* 1. Productos recibidos del cliente */}
-                <div className="rounded-lg border border-[#E7E3DC] bg-white p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wide text-amber-800">
-                      1. Entrega el cliente (Recibido)
-                    </span>
-                    <span className="text-xs font-bold text-amber-800 tabular-nums">
-                      {formatCurrency(cambioRecibidoTotal)}
-                    </span>
-                  </div>
-
-                  <select
-                    value={cambioRecProductId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setCambioRecProductId(nextId);
-                      const found = activeProducts.find((p) => p.id === nextId);
-                      if (found) setCambioRecPrice(String(getCatalogPrice(found)));
-                    }}
-                    className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs text-[#1F1A17]"
-                  >
-                    {activeProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.nombre} ({formatCurrency(getCatalogPrice(p))})
-                      </option>
-                    ))}
-                  </select>
-
-                  <div className="grid grid-cols-12 gap-1.5 items-end">
-                    <div className="col-span-4">
-                      <label className="block text-[10px] font-semibold text-[#6E6259] mb-0.5">
-                        Piezas
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={cambioRecQty}
-                        onChange={(e) => setCambioRecQty(e.target.value)}
-                        className="w-full h-8 rounded-lg border border-[#D8D1C7] bg-white px-2 text-xs font-bold text-[#1F1A17] tabular-nums"
-                      />
-                    </div>
-                    <div className="col-span-4">
-                      <label className="block text-[10px] font-semibold text-[#6E6259] mb-0.5">
-                        Valor c/u ($)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={cambioRecPrice}
-                        onChange={(e) => setCambioRecPrice(e.target.value)}
-                        className="w-full h-8 rounded-lg border border-[#D8D1C7] bg-white px-2 text-xs font-mono font-bold text-[#1F1A17] tabular-nums"
-                      />
-                    </div>
-                    <div className="col-span-4">
-                      <button
-                        type="button"
-                        disabled={!cambioRecProductId}
-                        onClick={handleAddCambioRecibido}
-                        className="w-full h-8 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 disabled:opacity-40"
-                      >
-                        + Recibir
-                      </button>
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-2 text-[11px] text-[#49403A] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={cambioRecApta}
-                      onChange={(e) => setCambioRecApta(e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[var(--theme-primary)]"
-                    />
-                    <span>Pieza apta para reingresar a inventario vendible</span>
-                  </label>
-
-                  {cambioRecibidos.length > 0 && (
-                    <div className="divide-y divide-[#EFECE6] border-t border-[#EFECE6] pt-1.5 space-y-1">
-                      {cambioRecibidos.map((rec, i) => (
-                        <div
-                          key={`rec-${rec.productoId}-${i}`}
-                          className="pt-1 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-semibold text-[#1F1A17] truncate">
-                              {rec.cantidad} × {rec.productoNombre}
-                            </p>
-                            <p className="text-[10px] text-[#6E6259] tabular-nums">
-                              {formatCurrency(rec.valorUnitario)} c/u ={' '}
-                              <strong>
-                                {formatCurrency(roundMoney(rec.cantidad * rec.valorUnitario))}
-                              </strong>{' '}
-                              · {rec.regresarInventario ? 'Apta' : 'Merma'}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCambioRecibidos((prev) =>
-                                  prev.map((item, idx) =>
-                                    idx === i
-                                      ? { ...item, cantidad: Math.max(1, item.cantidad - 1) }
-                                      : item
-                                  )
-                                )
-                              }
-                              className="w-6 h-6 rounded border border-[#D8D1C7] text-xs font-bold text-[#49403A]"
-                              aria-label="Restar 1 recibido"
-                            >
-                              -
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCambioRecibidos((prev) =>
-                                  prev.map((item, idx) =>
-                                    idx === i ? { ...item, cantidad: item.cantidad + 1 } : item
-                                  )
-                                )
-                              }
-                              className="w-6 h-6 rounded border border-[#D8D1C7] text-xs font-bold text-[#49403A]"
-                              aria-label="Sumar 1 recibido"
-                            >
-                              +
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCambioRecibidos((prev) => prev.filter((_, idx) => idx !== i))
-                              }
-                              className="w-6 h-6 flex items-center justify-center text-red-700 hover:bg-red-50 rounded"
-                              aria-label={`Quitar ${rec.productoNombre}`}
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. Productos entregados a cambio */}
-                <div className="rounded-lg border border-[#E7E3DC] bg-white p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wide text-sky-800">
-                      2. Entregas a cambio (Equivalente)
-                    </span>
-                    <span className="text-xs font-bold text-sky-800 tabular-nums">
-                      {formatCurrency(cambioEntregadoTotal)}
-                    </span>
-                  </div>
-
-                  {cambioRecibidos.length > 0 && cambioEntregados.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={handleMatchCambioOneToOne}
-                      className="w-full min-h-[30px] rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
-                    >
-                      Mismo producto (1 a 1 rápido)
-                    </button>
-                  )}
-
-                  <select
-                    value={cambioEntProductId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setCambioEntProductId(nextId);
-                      const found = activeProducts.find((p) => p.id === nextId);
-                      if (found) setCambioEntPrice(String(getCatalogPrice(found)));
-                    }}
-                    className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs text-[#1F1A17]"
-                  >
-                    {activeProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.nombre} ({formatCurrency(getCatalogPrice(p))})
-                      </option>
-                    ))}
-                  </select>
-
-                  <div className="grid grid-cols-12 gap-1.5 items-end">
-                    <div className="col-span-4">
-                      <label className="block text-[10px] font-semibold text-[#6E6259] mb-0.5">
-                        Piezas
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={cambioEntQty}
-                        onChange={(e) => setCambioEntQty(e.target.value)}
-                        className="w-full h-8 rounded-lg border border-[#D8D1C7] bg-white px-2 text-xs font-bold text-[#1F1A17] tabular-nums"
-                      />
-                    </div>
-                    <div className="col-span-4">
-                      <label className="block text-[10px] font-semibold text-[#6E6259] mb-0.5">
-                        Valor c/u ($)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={cambioEntPrice}
-                        onChange={(e) => setCambioEntPrice(e.target.value)}
-                        className="w-full h-8 rounded-lg border border-[#D8D1C7] bg-white px-2 text-xs font-mono font-bold text-[#1F1A17] tabular-nums"
-                      />
-                    </div>
-                    <div className="col-span-4">
-                      <button
-                        type="button"
-                        disabled={!cambioEntProductId}
-                        onClick={handleAddCambioEntregado}
-                        className="w-full h-8 rounded-lg bg-sky-700 text-white text-xs font-bold hover:bg-sky-800 disabled:opacity-40"
-                      >
-                        + Entregar
-                      </button>
-                    </div>
-                  </div>
-
-                  {cambioEntregados.length > 0 && (
-                    <div className="divide-y divide-[#EFECE6] border-t border-[#EFECE6] pt-1.5 space-y-1">
-                      {cambioEntregados.map((ent, i) => (
-                        <div
-                          key={`ent-${ent.productoId}-${i}`}
-                          className="pt-1 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-semibold text-[#1F1A17] truncate">
-                              {ent.cantidad} × {ent.productoNombre}
-                            </p>
-                            <p className="text-[10px] text-[#6E6259] tabular-nums">
-                              {formatCurrency(ent.valorUnitario)} c/u ={' '}
-                              <strong>
-                                {formatCurrency(roundMoney(ent.cantidad * ent.valorUnitario))}
-                              </strong>
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCambioEntregados((prev) =>
-                                  prev.map((item, idx) =>
-                                    idx === i
-                                      ? { ...item, cantidad: Math.max(1, item.cantidad - 1) }
-                                      : item
-                                  )
-                                )
-                              }
-                              className="w-6 h-6 rounded border border-[#D8D1C7] text-xs font-bold text-[#49403A]"
-                              aria-label="Restar 1 entregado"
-                            >
-                              -
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCambioEntregados((prev) =>
-                                  prev.map((item, idx) =>
-                                    idx === i ? { ...item, cantidad: item.cantidad + 1 } : item
-                                  )
-                                )
-                              }
-                              className="w-6 h-6 rounded border border-[#D8D1C7] text-xs font-bold text-[#49403A]"
-                              aria-label="Sumar 1 entregado"
-                            >
-                              +
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCambioEntregados((prev) => prev.filter((_, idx) => idx !== i))
-                              }
-                              className="w-6 h-6 flex items-center justify-center text-red-700 hover:bg-red-50 rounded"
-                              aria-label={`Quitar ${ent.productoNombre}`}
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Equivalence Status */}
-                <div
-                  className={`rounded-lg border px-3 py-2 text-xs font-semibold tabular-nums ${
-                    isCambioEquivalente
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : cambioDiff > 0.01
-                      ? 'border-amber-300 bg-amber-50 text-amber-900'
-                      : cambioDiff < -0.01
-                      ? 'border-red-300 bg-red-50 text-red-800'
-                      : 'border-[#E7E3DC] bg-white text-[#6E6259]'
-                  }`}
-                >
-                  {cambioRecibidos.length === 0 || cambioEntregados.length === 0 ? (
-                    <span>
-                      Agrega al menos un producto recibido y uno entregado para validar equivalencia.
-                    </span>
-                  ) : isCambioEquivalente ? (
-                    <span>
-                      Equivalencia exacta ({formatCurrency(cambioRecibidoTotal)} ={' '}
-                      {formatCurrency(cambioEntregadoTotal)}) · Listo para agregar al ticket
-                    </span>
-                  ) : cambioDiff > 0.01 ? (
-                    <span>
-                      Falta cubrir {formatCurrency(cambioDiff)} en productos entregados a cambio
-                    </span>
-                  ) : (
-                    <span>
-                      Excede por {formatCurrency(Math.abs(cambioDiff))} el valor recibido del cliente
-                    </span>
-                  )}
-                </div>
-
-                <input
-                  type="text"
-                  value={adjMotivo}
-                  onChange={(e) => setAdjMotivo(e.target.value)}
-                  placeholder="Motivo del cambio (opcional, ej. Cambio por otro sabor/presentación)"
-                  className="w-full h-9 rounded-lg border border-[#D8D1C7] bg-white px-2.5 text-xs text-[#1F1A17]"
-                />
-
-                <button
-                  type="button"
-                  disabled={!isCambioEquivalente}
-                  onClick={handleConfirmCambioEquivalente}
-                  className="w-full min-h-[38px] rounded-lg bg-sky-700 text-white text-xs font-bold hover:bg-sky-800 disabled:opacity-40"
-                >
-                  Agregar cambio equivalente al carrito ($0.00)
                 </button>
               </div>
             )}

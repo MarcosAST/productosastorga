@@ -1,4 +1,5 @@
 import {
+  CambioRol,
   DescuentoTipo,
   MovimientoInventarioTipo,
   Ticket,
@@ -6,6 +7,15 @@ import {
   TicketItemTipo,
 } from '../types/business';
 import { roundMoney } from './paymentHelpers';
+
+export function getTicketItemTag(item: Pick<TicketItem, 'tipoItem' | 'subtotal' | 'cambioRol'>): string {
+  const tipo = getTicketItemTipo(item);
+  if (tipo === 'Cambio') {
+    if (item.cambioRol === 'Recibido') return 'Cambio · Recibido';
+    if (item.cambioRol === 'Entregado') return 'Cambio · Entregado';
+  }
+  return tipo;
+}
 
 export function getTicketItemTipo(item: Pick<TicketItem, 'tipoItem' | 'subtotal'>): TicketItemTipo {
   if (
@@ -20,17 +30,6 @@ export function getTicketItemTipo(item: Pick<TicketItem, 'tipoItem' | 'subtotal'
     return 'Devolución';
   }
   return 'Venta';
-}
-
-export function getTicketItemBadgeLabel(
-  item: Pick<TicketItem, 'tipoItem' | 'subtotal' | 'cambioRol'>
-): string {
-  const tipo = getTicketItemTipo(item);
-  if (tipo === 'Cambio') {
-    if (item.cambioRol === 'recibido') return 'Cambio · Recibe';
-    if (item.cambioRol === 'entregado') return 'Cambio · Entrega';
-  }
-  return tipo;
 }
 
 export function normalizeTicketItem(item: TicketItem): TicketItem {
@@ -51,21 +50,44 @@ export function normalizeTicketItem(item: TicketItem): TicketItem {
   if (tipoItem !== 'Venta') {
     clean.tipoItem = tipoItem;
   }
-  if (tipoItem === 'Cambio') {
-    if (item.cambioRol === 'recibido' || item.cambioRol === 'entregado') {
-      clean.cambioRol = item.cambioRol;
+  if (tipoItem === 'Devolución' || tipoItem === 'Cambio') {
+    const cambioRol: CambioRol | undefined =
+      tipoItem === 'Cambio' &&
+      (item.cambioRol === 'Recibido' || item.cambioRol === 'Entregado')
+        ? item.cambioRol
+        : undefined;
+    if (cambioRol) {
+      clean.cambioRol = cambioRol;
     }
-    const valUnit = Number(item.cambioValorUnitario);
-    if (Number.isFinite(valUnit) && valUnit >= 0) {
-      clean.cambioValorUnitario = roundMoney(valUnit);
+    if (tipoItem === 'Cambio' && item.cambioGrupoId && item.cambioGrupoId.trim()) {
+      clean.cambioGrupoId = item.cambioGrupoId.trim();
     }
-    if (item.cambioRol !== 'entregado') {
+    if (
+      tipoItem === 'Cambio' &&
+      item.valorReferenciaUnitario !== undefined &&
+      Number.isFinite(Number(item.valorReferenciaUnitario)) &&
+      Number(item.valorReferenciaUnitario) >= 0
+    ) {
+      clean.valorReferenciaUnitario = roundMoney(Math.max(0, Number(item.valorReferenciaUnitario)));
+    }
+    if (tipoItem === 'Devolución') {
       clean.regresarInventario =
-        item.regresarInventario !== undefined ? Boolean(item.regresarInventario) : false;
+        item.regresarInventario !== undefined
+          ? Boolean(item.regresarInventario)
+          : true;
+    } else if (cambioRol === 'Recibido') {
+      clean.regresarInventario =
+        item.regresarInventario !== undefined
+          ? Boolean(item.regresarInventario)
+          : true;
+    } else if (cambioRol === 'Entregado') {
+      // Delivered exchange pieces always leave stock
+    } else {
+      clean.regresarInventario =
+        item.regresarInventario !== undefined
+          ? Boolean(item.regresarInventario)
+          : false;
     }
-  } else if (tipoItem === 'Devolución') {
-    clean.regresarInventario =
-      item.regresarInventario !== undefined ? Boolean(item.regresarInventario) : true;
   }
   if (item.motivo && item.motivo.trim()) {
     clean.motivo = item.motivo.trim();
@@ -132,7 +154,7 @@ export function computeTicketTotals(
     if (tipo === 'Cortesía') {
       piezasCortesia += qty;
     } else if (tipo === 'Cambio') {
-      if (it.cambioRol === 'recibido') {
+      if (it.cambioRol === 'Recibido') {
         piezasCambioRecibido += qty;
       } else {
         piezasCambio += qty;
@@ -238,15 +260,17 @@ export function formatTicketItemDetalle(it: TicketItem): string {
     return `${it.cantidad}x ${it.productoNombre} [Cortesía $0.00]`;
   }
   if (tipo === 'Cambio') {
-    const valRef =
-      it.cambioValorUnitario && it.cambioValorUnitario > 0
-        ? ` ref $${roundMoney(it.cantidad * it.cambioValorUnitario).toFixed(2)}`
-        : '';
-    if (it.cambioRol === 'recibido') {
-      return `${it.cantidad}x ${it.productoNombre} [Cambio recibe${valRef} $0.00]`;
+    const refTotal =
+      it.valorReferenciaUnitario !== undefined
+        ? roundMoney(Math.max(0, it.cantidad * it.valorReferenciaUnitario))
+        : null;
+    const refSuffix = refTotal !== null ? ` · ref $${refTotal.toFixed(2)}` : '';
+    if (it.cambioRol === 'Recibido') {
+      const cond = it.regresarInventario !== false ? 'apta' : 'merma';
+      return `${it.cantidad}x ${it.productoNombre} [Cambio - Recibido (${cond})${refSuffix}]`;
     }
-    if (it.cambioRol === 'entregado') {
-      return `${it.cantidad}x ${it.productoNombre} [Cambio entrega${valRef} $0.00]`;
+    if (it.cambioRol === 'Entregado') {
+      return `${it.cantidad}x ${it.productoNombre} [Cambio - Entregado${refSuffix}]`;
     }
     return `${it.cantidad}x ${it.productoNombre} [Cambio $0.00]`;
   }
@@ -334,8 +358,9 @@ export function computeTicketGeneralInventoryEffects(
         noteSuffix: it.motivo ? `(${it.motivo})` : undefined,
       });
     } else if (tipo === 'Cambio') {
-      if (it.cambioRol === 'recibido') {
-        const delta = it.regresarInventario ? it.cantidad : 0;
+      if (it.cambioRol === 'Recibido') {
+        const reingresa = it.regresarInventario !== false;
+        const delta = reingresa ? it.cantidad : 0;
         if (delta !== 0) {
           stockDeltas.push({
             productoId: it.productoId,
@@ -347,11 +372,11 @@ export function computeTicketGeneralInventoryEffects(
           productoId: it.productoId,
           productoNombre: it.productoNombre,
           delta,
-          noteSuffix: it.regresarInventario
-            ? `Cambio recibe pieza apta (reingresa +${it.cantidad})`
-            : `Cambio recibe pieza dañada/merma${it.motivo ? `: ${it.motivo}` : ''}`,
+          noteSuffix: reingresa
+            ? `Cambio recibido (reingresa a stock)${it.motivo ? `: ${it.motivo}` : ''}`
+            : `Cambio recibido dañado/merma${it.motivo ? `: ${it.motivo}` : ''}`,
         });
-      } else if (it.cambioRol === 'entregado') {
+      } else if (it.cambioRol === 'Entregado') {
         const delta = -it.cantidad;
         stockDeltas.push({
           productoId: it.productoId,
@@ -362,10 +387,10 @@ export function computeTicketGeneralInventoryEffects(
           productoId: it.productoId,
           productoNombre: it.productoNombre,
           delta,
-          noteSuffix: `Cambio entrega producto equivalente${it.motivo ? `: ${it.motivo}` : ''}`,
+          noteSuffix: `Cambio entregado al cliente${it.motivo ? `: ${it.motivo}` : ''}`,
         });
       } else {
-        // Replacement piece goes out from warehouse; if returned piece is damaged (default), net sellable stock decreases
+        // Legacy 1:1 replacement piece goes out from warehouse; if returned piece is damaged (default), net sellable stock decreases
         const delta = it.regresarInventario ? 0 : -it.cantidad;
         if (delta !== 0) {
           stockDeltas.push({
@@ -426,10 +451,10 @@ export function getTicketJornadaSoldDelta(item: TicketItem): number {
     return qty;
   }
   if (tipo === 'Cambio') {
-    if (item.cambioRol === 'recibido') {
-      return item.regresarInventario ? -qty : 0;
+    if (item.cambioRol === 'Recibido') {
+      return item.regresarInventario !== false ? -qty : 0;
     }
-    if (item.cambioRol === 'entregado') {
+    if (item.cambioRol === 'Entregado') {
       return qty;
     }
     return item.regresarInventario ? 0 : qty;

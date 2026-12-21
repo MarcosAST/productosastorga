@@ -1,19 +1,8 @@
 import { Ticket } from '../types/business';
 import { formatCurrency, formatDateShort } from './formatters';
 import { getTicketPaymentSummary } from './paymentHelpers';
-import {
-  getTicketItemBadgeLabel,
-  getTicketItemTipo,
-  getTicketSummary,
-} from './ticketAdjustments';
-import {
-  applyUnsharpMask,
-  BUSINESS_BRANDING,
-  drawCrispImage,
-  getTrimmedLogoCanvas,
-  resolveLogoDataUrl,
-  ThermalLogoEnhanceOptions,
-} from './ticketShare';
+import { getTicketItemTag, getTicketItemTipo, getTicketSummary } from './ticketAdjustments';
+import { BUSINESS_BRANDING, drawCrispImage, resolveLogoDataUrl } from './ticketShare';
 import { THERMAL_LOGO_PATH } from './themeManager';
 
 /**
@@ -112,6 +101,7 @@ const OPTIONAL_PRINTER_SERVICES = Array.from(
 );
 
 const PAPER_COLS = 32; // Standard 58mm Font-A line width
+const HEADER_BITMAP_WIDTH = 384; // Standard 58mm printhead dots (must be divisible by 8)
 
 let activeDevice: WebBluetoothDevice | null = null;
 let activeCharacteristic: WebBluetoothCharacteristic | null = null;
@@ -288,7 +278,7 @@ async function sendEscPosBuffer(
   char: WebBluetoothCharacteristic,
   data: Uint8Array
 ): Promise<void> {
-  let chunkSize = char.properties.writeWithoutResponse ? 100 : 20;
+  let chunkSize = char.properties.writeWithoutResponse ? 60 : 20;
   let offset = 0;
 
   while (offset < data.length) {
@@ -296,12 +286,8 @@ async function sendEscPosBuffer(
     try {
       await writeBleChunk(char, slice);
       offset += slice.length;
-      await delay(chunkSize >= 100 ? 8 : chunkSize > 20 ? 10 : 6);
+      await delay(chunkSize > 20 ? 18 : 14);
     } catch (err) {
-      if (chunkSize > 60) {
-        chunkSize = 60;
-        continue;
-      }
       if (chunkSize > 20) {
         // Retry with conservative 20-byte BLE minimum MTU
         chunkSize = 20;
@@ -444,80 +430,85 @@ function loadBitmapImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-/**
- * Convert logo image to crisp 1-bit thermal dots:
- * - Auto-trims outer empty margins so every dot carries real logo detail
- * - Applies a gentle 3x3 unsharp mask so outlines & lettering stay unbroken
- * - Uses clean sharp B/W threshold + despeckle for line-art/sketch logos
- * - Uses contrast-boosted Floyd-Steinberg dithering for color/photo logos
- */
-function logoToMonoBits(
-  img: HTMLImageElement,
-  dw: number,
-  dh: number,
-  options?: ThermalLogoEnhanceOptions
-): Uint8Array | null {
-  const contrast = Math.max(105, Math.min(225, Math.round(options?.contrast ?? 208)));
-  const mode = options?.mode ?? 'auto';
-  const trimmed = getTrimmedLogoCanvas(img, 2);
+async function buildHeaderRasterEscPos(logoUrl?: string): Promise<number[]> {
+  if (typeof document === 'undefined') return [];
 
+  const targetSrc = logoUrl || THERMAL_LOGO_PATH;
+  const resolvedSrc = await resolveLogoDataUrl(targetSrc);
+  let img = await loadBitmapImage(resolvedSrc);
+  if (!img && resolvedSrc !== THERMAL_LOGO_PATH) {
+    img = await loadBitmapImage(THERMAL_LOGO_PATH);
+  }
+  if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+    return [];
+  }
+
+  // 58mm printhead = 384 dots total width:
+  // Left 2/3 (256 dots) = Crisp sketch logo
+  // Right 1/3 (128 dots) = Larger bold "Productos Astorga"
+  const width = HEADER_BITMAP_WIDTH; // 384 dots (48 bytes wide)
+  const leftZoneWidth = Math.round((width * 2) / 3); // 256 dots
+  const gap = 6;
+  const logoMaxW = leftZoneWidth - gap; // 250 dots
+  const logoMaxH = 190;
+  const scale = Math.min(logoMaxW / img.naturalWidth, logoMaxH / img.naturalHeight);
+  const dw = Math.max(48, Math.round(img.naturalWidth * scale));
+  const dh = Math.max(48, Math.round(img.naturalHeight * scale));
+
+  // Right 1/3 text sizing: maximize bold font size within 124px column
+  const textX = leftZoneWidth + 4;
+  const textMaxW = width - textX - 2; // 122 dots
+  const measureCanvas = document.createElement('canvas');
+  const mCtx = measureCanvas.getContext('2d');
+  let fontSize = 26;
+  if (mCtx) {
+    while (fontSize > 16) {
+      mCtx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
+      const w1 = mCtx.measureText('Productos').width;
+      const w2 = mCtx.measureText('Astorga').width;
+      if (w1 <= textMaxW && w2 <= textMaxW) break;
+      fontSize -= 1;
+    }
+  }
+  const lineStep = Math.round(fontSize * 1.18);
+  const textBlockHeight = lineStep * 2;
+  const height = Math.max(dh + 8, textBlockHeight + 16);
+
+  // 1) Progressive multi-step downsampling of logo onto white background (prevents pixelation)
   const logoCanvas = document.createElement('canvas');
   logoCanvas.width = dw;
   logoCanvas.height = dh;
   const logoCtx = logoCanvas.getContext('2d');
-  if (!logoCtx) return null;
+  if (!logoCtx) return [];
   logoCtx.fillStyle = '#FFFFFF';
   logoCtx.fillRect(0, 0, dw, dh);
-  drawCrispImage(logoCtx, trimmed, 0, 0, dw, dh, 1);
+  drawCrispImage(logoCtx, img, 0, 0, dw, dh, 1);
 
   const logoRgba = logoCtx.getImageData(0, 0, dw, dh).data;
-  const total = dw * dh;
-  const rawGray = new Float32Array(total);
-  let chromaticCount = 0;
-  let nonWhiteCount = 0;
-
-  for (let i = 0; i < total; i++) {
+  const logoGray = new Float32Array(dw * dh);
+  for (let i = 0; i < dw * dh; i++) {
     const idx = i * 4;
     const a = logoRgba[idx + 3] / 255;
     const r = 255 * (1 - a) + logoRgba[idx] * a;
     const g = 255 * (1 - a) + logoRgba[idx + 1] * a;
     const b = 255 * (1 - a) + logoRgba[idx + 2] * a;
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    rawGray[i] = lum;
-    if (lum < 238) {
-      nonWhiteCount++;
-      const maxC = Math.max(r, g, b);
-      const minC = Math.min(r, g, b);
-      if (maxC - minC > 38) {
-        chromaticCount++;
-      }
+    let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    // Clean white background & slightly boost mid-dark sketch strokes for crisp thermal print
+    if (lum >= 238) {
+      lum = 255;
+    } else {
+      lum = Math.max(0, Math.min(255, (lum - 18) * 1.06));
     }
+    logoGray[i] = lum;
   }
 
-  const logoGray = applyUnsharpMask(rawGray, dw, dh, 0.45);
-  const isLineArt = nonWhiteCount === 0 || chromaticCount / nonWhiteCount < 0.08;
-  const useSharp = mode === 'sharp' || (mode === 'auto' && isLineArt);
-  const logoBits = new Uint8Array(total);
-
-  if (useSharp) {
-    // Crisp solid threshold preserves thin peanut grid lines, double borders & bold lettering
-    for (let i = 0; i < total; i++) {
-      logoBits[i] = logoGray[i] < contrast ? 1 : 0;
-    }
-    return logoBits;
-  }
-
-  // Photographic / colored logo: contrast-adjusted Floyd-Steinberg halftone dithering
-  const bias = (210 - contrast) * 0.25;
-  for (let i = 0; i < total; i++) {
-    logoGray[i] =
-      logoGray[i] >= 236 ? 255 : Math.max(0, Math.min(255, (logoGray[i] - bias) * 1.12));
-  }
+  // Floyd-Steinberg error-diffusion dithering on logo region (zero blockiness, sharp sketch lines)
+  const logoBits = new Uint8Array(dw * dh);
   for (let y = 0; y < dh; y++) {
     for (let x = 0; x < dw; x++) {
       const i = y * dw + x;
       const oldVal = logoGray[i];
-      const newVal = oldVal < 165 ? 0 : 255;
+      const newVal = oldVal < 160 ? 0 : 255;
       logoBits[i] = newVal === 0 ? 1 : 0;
       const err = oldVal - newVal;
       if (x + 1 < dw) logoGray[i + 1] += err * (7 / 16);
@@ -528,260 +519,129 @@ function logoToMonoBits(
       }
     }
   }
-  return logoBits;
-}
 
-/**
- * Encode a 1-bit bitmap into compact ESC/POS bands, trimming empty top/bottom
- * margins and replacing blank vertical runs (>= 8 dots) with fast ESC J feeds.
- */
-function encodeMonoBitsToEscPos(
-  bits: Uint8Array,
-  width: number,
-  height: number,
-  bandHeight = 128
-): number[] {
-  const bytesPerRow = Math.ceil(width / 8);
+  // 2) Crisp 1-bit vector text canvas for right 1/3 ("Productos Astorga")
+  const textCanvas = document.createElement('canvas');
+  textCanvas.width = width;
+  textCanvas.height = height;
+  const textCtx = textCanvas.getContext('2d');
+  if (!textCtx) return [];
+  textCtx.fillStyle = '#FFFFFF';
+  textCtx.fillRect(0, 0, width, height);
+  textCtx.fillStyle = '#000000';
+  textCtx.textAlign = 'left';
+  textCtx.textBaseline = 'middle';
+  textCtx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  const centerY = height / 2;
+  textCtx.fillText('Productos', textX, centerY - lineStep * 0.5);
+  textCtx.fillText('Astorga', textX, centerY + lineStep * 0.5);
+  const textRgba = textCtx.getImageData(0, 0, width, height).data;
 
-  const rowHasInk = (y: number): boolean => {
-    const base = y * width;
-    for (let x = 0; x < width; x++) {
-      if (bits[base + x]) return true;
-    }
-    return false;
-  };
+  // 3) Combine left 2/3 dithered logo + right 1/3 sharp text into ESC/POS raster bytes
+  const logoOffsetX = Math.max(0, Math.floor((leftZoneWidth - gap - dw) / 2));
+  const logoOffsetY = Math.max(0, Math.floor((height - dh) / 2));
+  const bytesPerRow = width / 8; // 48
+  const rasterBytes: number[] = [];
 
-  let firstInk = -1;
-  let lastInk = -1;
   for (let y = 0; y < height; y++) {
-    if (rowHasInk(y)) {
-      if (firstInk === -1) firstInk = y;
-      lastInk = y;
-    }
-  }
-  if (firstInk === -1) return [];
+    for (let bx = 0; bx < bytesPerRow; bx++) {
+      let byte = 0;
+      for (let bit = 0; bit < 8; bit++) {
+        const x = bx * 8 + bit;
+        let isBlack = false;
 
-  const out: number[] = [0x1b, 0x61, 0x01]; // center alignment
-  let y = firstInk;
-
-  while (y <= lastInk) {
-    // Skip runs of 8+ pure-white rows using fast hardware paper feed (ESC J n)
-    let blankRun = 0;
-    while (y + blankRun <= lastInk && !rowHasInk(y + blankRun)) {
-      blankRun++;
-    }
-    if (blankRun >= 8) {
-      let rem = blankRun;
-      while (rem > 0) {
-        const step = Math.min(255, rem);
-        out.push(0x1b, 0x4a, step);
-        rem -= step;
-      }
-      y += blankRun;
-      continue;
-    }
-
-    // Collect inked band (stop early if a large blank gap appears)
-    const maxEnd = Math.min(lastInk + 1, y + bandHeight);
-    let bandEnd = y;
-    while (bandEnd < maxEnd) {
-      let gap = 0;
-      while (bandEnd + gap < maxEnd && !rowHasInk(bandEnd + gap)) gap++;
-      if (gap >= 8 && bandEnd > y) break;
-      bandEnd += Math.max(1, gap);
-    }
-    const sliceH = bandEnd - y;
-    out.push(
-      0x1d,
-      0x76,
-      0x30,
-      0x00,
-      bytesPerRow & 0xff,
-      (bytesPerRow >> 8) & 0xff,
-      sliceH & 0xff,
-      (sliceH >> 8) & 0xff
-    );
-
-    for (let dy = 0; dy < sliceH; dy++) {
-      const rowOffset = (y + dy) * width;
-      for (let bx = 0; bx < bytesPerRow; bx++) {
-        let byte = 0;
-        for (let bit = 0; bit < 8; bit++) {
-          const x = bx * 8 + bit;
-          if (x < width && bits[rowOffset + x]) {
-            byte |= 1 << (7 - bit);
-          }
+        const lx = x - logoOffsetX;
+        const ly = y - logoOffsetY;
+        if (lx >= 0 && lx < dw && ly >= 0 && ly < dh) {
+          isBlack = logoBits[ly * dw + lx] === 1;
+        } else if (x >= leftZoneWidth) {
+          const idx = (y * width + x) * 4;
+          const lum = 0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
+          isBlack = lum < 150;
         }
-        out.push(byte);
+
+        if (isBlack) {
+          byte |= 1 << (7 - bit);
+        }
       }
+      rasterBytes.push(byte);
     }
-    y = bandEnd;
   }
 
-  return out;
+  // GS v 0: 1D 76 30 m xL xH yL yH [data]
+  const xL = bytesPerRow & 0xff;
+  const xH = (bytesPerRow >> 8) & 0xff;
+  const yL = height & 0xff;
+  const yH = (height >> 8) & 0xff;
+
+  return [0x1b, 0x61, 0x01, 0x1d, 0x76, 0x30, 0x00, xL, xH, yL, yH, ...rasterBytes, 0x0a];
 }
 
-/**
- * Classic, ultra-fast native ESC/POS 58mm ticket builder:
- * Prints the auto-trimmed sharpened logo as a compact 1-bit bitmap and all text
- * using the printer's razor-sharp native hardware fonts.
- */
 export async function buildTicketEscPosBytes(
   ticket: Ticket,
-  logoUrl = THERMAL_LOGO_PATH
+  logoUrl?: string
 ): Promise<Uint8Array> {
-  const bytes: number[] = [];
   const payment = getTicketPaymentSummary(ticket);
   const summary = getTicketSummary(ticket);
   const showClient = ticket.mostrarClienteEnTicket !== false;
 
-  const setAlign = (align: 'left' | 'center' | 'right') => {
-    bytes.push(0x1b, 0x61, align === 'center' ? 0x01 : align === 'right' ? 0x02 : 0x00);
-  };
-  const setBold = (on: boolean) => bytes.push(0x1b, 0x45, on ? 0x01 : 0x00);
-  const setSize = (n: number) => bytes.push(0x1d, 0x21, n); // 0x00 normal, 0x01 2xH, 0x11 2xWH
+  const bytes: number[] = [];
   const pushLine = (text = '') => {
     bytes.push(...encodeCp850(text), 0x0a);
   };
-  const pushDivider = () => pushLine('-'.repeat(PAPER_COLS));
+  const setAlign = (align: 0 | 1 | 2) => bytes.push(0x1b, 0x61, align);
+  const setBold = (on: boolean) => bytes.push(0x1b, 0x45, on ? 1 : 0);
+  const setDoubleHeight = (on: boolean) => bytes.push(0x1d, 0x21, on ? 0x01 : 0x00);
 
-  // Initialize printer & CP850
+  // Initialize printer & select CP850 codepage
   bytes.push(0x1b, 0x40); // ESC @
-  bytes.push(0x1b, 0x74, 0x02); // ESC t 2 (CP850)
+  bytes.push(0x1b, 0x74, 0x02); // ESC t 2 (PC850 Multilingual)
 
-  // 50/50 side-by-side header band (384 dots wide):
-  // Left half = clear, bold auto-trimmed logo (~180 dots); Right half = contact lines matching native Font-A monospace
-  const headerW = 384;
-  const headerLogoImg =
-    typeof document !== 'undefined' && logoUrl
-      ? await (async () => {
-          const resolvedSrc = await resolveLogoDataUrl(logoUrl);
-          return (
-            (await loadBitmapImage(resolvedSrc)) ||
-            (resolvedSrc !== THERMAL_LOGO_PATH ? await loadBitmapImage(THERMAL_LOGO_PATH) : null)
-          );
-        })()
-      : null;
-
-  const rawContactLines = [
-    BUSINESS_BRANDING.name,
-    BUSINESS_BRANDING.location,
-    `IG: ${BUSINESS_BRANDING.instagram}`,
-    `Tel: ${BUSINESS_BRANDING.phone}`,
-  ];
-
-  if (headerLogoImg && headerLogoImg.naturalWidth > 0 && headerLogoImg.naturalHeight > 0) {
-    const trimmed = getTrimmedLogoCanvas(headerLogoImg, 2);
-    const maxLogoW = 180; // ~half of 384-dot 58mm printhead
-    const maxLogoH = 140;
-    const scale = Math.min(maxLogoW / trimmed.width, maxLogoH / trimmed.height);
-    const dw = Math.max(24, Math.round(trimmed.width * scale));
-    const dh = Math.max(24, Math.round(trimmed.height * scale));
-    const gap = 8;
-    const textX = dw + gap;
-    const maxTextW = Math.max(80, headerW - textX - 2);
-
-    const headerCanvas = document.createElement('canvas');
-    const hCtx = headerCanvas.getContext('2d');
-
-    if (hCtx) {
-      // Match native 58mm ESC/POS Font-A monospace proportions & weight (no shrinking!)
-      const fontSpec = '400 16px "Courier New", ui-monospace, monospace';
-      const lineStep = 20;
-      hCtx.font = fontSpec;
-
-      const wrappedLines: string[] = [];
-      for (const raw of rawContactLines) {
-        if (hCtx.measureText(raw).width <= maxTextW) {
-          wrappedLines.push(raw);
-          continue;
-        }
-        const words = raw.split(/\s+/);
-        let cur = '';
-        for (const w of words) {
-          const candidate = cur ? `${cur} ${w}` : w;
-          if (hCtx.measureText(candidate).width <= maxTextW || !cur) {
-            cur = candidate;
-          } else {
-            wrappedLines.push(cur);
-            cur = w;
-          }
-        }
-        if (cur) wrappedLines.push(cur);
-      }
-
-      const textBlockH = wrappedLines.length * lineStep;
-      const headerH = Math.max(dh, textBlockH) + 6;
-      headerCanvas.width = headerW;
-      headerCanvas.height = headerH;
-      hCtx.clearRect(0, 0, headerW, headerH);
-
-      hCtx.font = fontSpec;
-      hCtx.fillStyle = '#000000';
-      hCtx.textAlign = 'left';
-      hCtx.textBaseline = 'top';
-      const textStartY = Math.round((headerH - textBlockH) / 2);
-      wrappedLines.forEach((line, idx) => {
-        hCtx.fillText(line, textX, textStartY + idx * lineStep);
-      });
-
-      const textRgba = hCtx.getImageData(0, 0, headerW, headerH).data;
-      const logoBits = logoToMonoBits(headerLogoImg, dw, dh, { contrast: 208, mode: 'auto' });
-      const logoY = Math.round((headerH - dh) / 2);
-
-      const bits = new Uint8Array(headerW * headerH);
-      for (let y = 0; y < headerH; y++) {
-        for (let x = 0; x < headerW; x++) {
-          const p = y * headerW + x;
-          const idx = p * 4;
-          if (textRgba[idx + 3] > 64) {
-            const lum =
-              0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
-            bits[p] = lum < 200 ? 1 : 0;
-          } else if (logoBits) {
-            const ly = y - logoY;
-            if (x >= 0 && x < dw && ly >= 0 && ly < dh) {
-              bits[p] = logoBits[ly * dw + x];
-            }
-          }
-        }
-      }
-
-      bytes.push(...encodeMonoBitsToEscPos(bits, headerW, headerH, 128));
-    }
+  // Raster logo + "Productos Astorga" lockup (or plain text fallback)
+  const headerRaster = await buildHeaderRasterEscPos(logoUrl);
+  if (headerRaster.length > 0) {
+    bytes.push(...headerRaster);
   } else {
-    setAlign('center');
-    setSize(0x00);
+    setAlign(1);
+    setBold(true);
+    pushLine(BUSINESS_BRANDING.name);
     setBold(false);
-    for (const line of rawContactLines) {
-      pushLine(line);
-    }
   }
 
-  setAlign('left');
-  pushDivider();
+  setAlign(1);
+  setBold(false);
+  pushLine(BUSINESS_BRANDING.location);
+  pushLine(`IG: ${BUSINESS_BRANDING.instagram}`);
+  pushLine(`Cel/WA: ${BUSINESS_BRANDING.phone}`);
 
-  // Metadata
+  setAlign(0);
+  pushLine('-'.repeat(PAPER_COLS));
+
   setBold(true);
   pushLine(formatTwoColumns('Folio:', ticket.folio));
   setBold(false);
   pushLine(formatTwoColumns('Fecha:', formatDateShort(ticket.fecha)));
   if (showClient) {
-    pushLine(formatTwoColumns('Cliente:', ticket.clienteNombre));
+    for (const line of wrapColumns(`Cliente: ${ticket.clienteNombre}`)) {
+      pushLine(line);
+    }
   }
-  pushLine(formatTwoColumns('Ruta:', ticket.ruta));
-  pushDivider();
+  for (const line of wrapColumns(`Ruta: ${ticket.ruta}`)) {
+    pushLine(line);
+  }
 
-  // Line items
+  pushLine('-'.repeat(PAPER_COLS));
+
   for (const it of ticket.items) {
     const tipo = getTicketItemTipo(it);
-    const badge = getTicketItemBadgeLabel(it);
-    const title = tipo !== 'Venta' ? `${it.productoNombre} [${badge}]` : it.productoNombre;
+    const title =
+      tipo !== 'Venta' ? `${it.productoNombre} [${getTicketItemTag(it)}]` : it.productoNombre;
     setBold(true);
     for (const line of wrapColumns(title)) {
       pushLine(line);
     }
     setBold(false);
+
     const unitStr =
       tipo === 'Cortesía' || tipo === 'Cambio'
         ? '$0.00'
@@ -790,16 +650,17 @@ export async function buildTicketEscPosBytes(
       tipo === 'Devolución'
         ? `-${formatCurrency(Math.abs(it.subtotal))}`
         : formatCurrency(it.subtotal);
+
     pushLine(formatTwoColumns(`${it.cantidad} x ${unitStr}`, subStr));
     if (it.motivo) {
-      for (const line of wrapColumns(`(${it.motivo})`)) {
+      for (const line of wrapColumns(`  (${it.motivo})`)) {
         pushLine(line);
       }
     }
   }
-  pushDivider();
 
-  // Adjustments & totals
+  pushLine('-'.repeat(PAPER_COLS));
+
   if (summary.devolucionesMonto > 0 || summary.descuentoMonto > 0) {
     pushLine(formatTwoColumns('Subtotal:', formatCurrency(summary.subtotalBruto)));
     if (summary.devolucionesMonto > 0) {
@@ -808,44 +669,45 @@ export async function buildTicketEscPosBytes(
       );
     }
     if (summary.descuentoMonto > 0) {
-      const dLabel =
+      const descLabel =
         summary.descuentoTipo === 'porcentaje' && summary.descuentoValor > 0
           ? `Desc. (${summary.descuentoValor}%):`
           : 'Descuento:';
-      pushLine(formatTwoColumns(dLabel, `-${formatCurrency(summary.descuentoMonto)}`));
+      pushLine(formatTwoColumns(descLabel, `-${formatCurrency(summary.descuentoMonto)}`));
     }
   }
-  pushLine(formatTwoColumns('Piezas:', String(ticket.totalPiezas)));
 
+  pushLine(formatTwoColumns('Piezas:', String(ticket.totalPiezas)));
   setBold(true);
-  setSize(0x01);
+  setDoubleHeight(true);
   pushLine(formatTwoColumns('TOTAL:', formatCurrency(ticket.totalImporte)));
-  setSize(0x00);
+  setDoubleHeight(false);
+  setBold(false);
 
   pushLine(`Pago: ${payment.estadoPago} (${payment.metodoPago})`);
   if (payment.saldoPendiente > 0) {
-    setBold(false);
-    pushLine(`Abonado: ${formatCurrency(payment.montoPagado)}`);
+    pushLine(formatTwoColumns('Abonado:', formatCurrency(payment.montoPagado)));
     setBold(true);
-    pushLine(`Saldo pend.: ${formatCurrency(payment.saldoPendiente)}`);
+    pushLine(
+      formatTwoColumns('Saldo pend.:', formatCurrency(payment.saldoPendiente))
+    );
+    setBold(false);
   }
-  setBold(false);
 
-  pushDivider();
-  setAlign('center');
-  setBold(true);
-  pushLine('Gracias por su compra!');
-  setBold(false);
-  setAlign('left');
+  pushLine('-'.repeat(PAPER_COLS));
+  setAlign(1);
+  pushLine('¡Gracias por su preferencia!');
 
-  bytes.push(0x0a, 0x1b, 0x64, 0x04); // feed 4 lines
-  bytes.push(0x1d, 0x56, 0x42, 0x00); // partial cut (safe no-op if unsupported)
+  // Feed paper & partial cut (safe no-op on mini printers without cutter)
+  bytes.push(0x1b, 0x64, 0x04); // ESC d 4
+  bytes.push(0x1d, 0x56, 0x42, 0x00); // GS V 66 0
+
   return new Uint8Array(bytes);
 }
 
 export async function printTicketBluetooth(
   ticket: Ticket,
-  logoUrl = THERMAL_LOGO_PATH,
+  logoUrl?: string,
   options?: { forceSelectDevice?: boolean }
 ): Promise<string> {
   const printerName = await connectBluetoothPrinter(Boolean(options?.forceSelectDevice));
@@ -853,7 +715,7 @@ export async function printTicketBluetooth(
     throw new Error('No se pudo abrir el canal de escritura hacia la impresora Bluetooth.');
   }
 
-  const escPosBytes = await buildTicketEscPosBytes(ticket, logoUrl || THERMAL_LOGO_PATH);
+  const escPosBytes = await buildTicketEscPosBytes(ticket, logoUrl);
   try {
     await sendEscPosBuffer(activeCharacteristic, escPosBytes);
   } catch (err) {

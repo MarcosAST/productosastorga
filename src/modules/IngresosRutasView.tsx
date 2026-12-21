@@ -34,7 +34,7 @@ import {
   buildConsolidatedIncomeEntries,
   ConsolidatedIncomeEntry,
 } from '../utils/incomeConsolidation';
-import { getTicketItemBadgeLabel, getTicketItemTipo, getTicketSummary } from '../utils/ticketAdjustments';
+import { getTicketItemTipo, getTicketSummary } from '../utils/ticketAdjustments';
 import { PendingMutation } from '../components/ConfirmMutationModal';
 
 interface IngresosRutasViewProps {
@@ -661,12 +661,10 @@ export const IngresosRutasView: React.FC<IngresosRutasViewProps> = ({
                                 ? 'bg-red-50 text-red-700'
                                 : tipo === 'Cortesía'
                                 ? 'bg-emerald-50 text-emerald-700'
-                                : it.cambioRol === 'recibido'
-                                ? 'bg-amber-50 text-amber-800'
                                 : 'bg-sky-50 text-sky-700'
                             }`}
                           >
-                            {getTicketItemBadgeLabel(it)}
+                            {tipo}
                           </span>
                         )}
                       </span>
