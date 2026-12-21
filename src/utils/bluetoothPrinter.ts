@@ -457,7 +457,7 @@ function logoToMonoBits(
   dh: number,
   options?: ThermalLogoEnhanceOptions
 ): Uint8Array | null {
-  const contrast = Math.max(105, Math.min(220, Math.round(options?.contrast ?? 198)));
+  const contrast = Math.max(105, Math.min(225, Math.round(options?.contrast ?? 208)));
   const mode = options?.mode ?? 'auto';
   const trimmed = getTrimmedLogoCanvas(img, 2);
 
@@ -494,7 +494,7 @@ function logoToMonoBits(
     }
   }
 
-  const logoGray = applyUnsharpMask(rawGray, dw, dh, 0.3);
+  const logoGray = applyUnsharpMask(rawGray, dw, dh, 0.45);
   const isLineArt = nonWhiteCount === 0 || chromaticCount / nonWhiteCount < 0.08;
   const useSharp = mode === 'sharp' || (mode === 'auto' && isLineArt);
   const logoBits = new Uint8Array(total);
@@ -649,8 +649,8 @@ export async function buildTicketEscPosBytes(
   bytes.push(0x1b, 0x40); // ESC @
   bytes.push(0x1b, 0x74, 0x02); // ESC t 2 (CP850)
 
-  // Compact side-by-side header band (384 dots wide):
-  // Logo on the left half (~186 dots) + contact info vertically centered on the right half
+  // 50/50 side-by-side header band (384 dots wide):
+  // Left half = clear, bold auto-trimmed logo (~180 dots); Right half = contact lines matching native Font-A monospace
   const headerW = 384;
   const headerLogoImg =
     typeof document !== 'undefined' && logoUrl
@@ -663,7 +663,7 @@ export async function buildTicketEscPosBytes(
         })()
       : null;
 
-  const contactLines = [
+  const rawContactLines = [
     BUSINESS_BRANDING.name,
     BUSINESS_BRANDING.location,
     `IG: ${BUSINESS_BRANDING.instagram}`,
@@ -672,47 +672,61 @@ export async function buildTicketEscPosBytes(
 
   if (headerLogoImg && headerLogoImg.naturalWidth > 0 && headerLogoImg.naturalHeight > 0) {
     const trimmed = getTrimmedLogoCanvas(headerLogoImg, 2);
-    const maxLogoW = 186; // ~half of 384-dot 58mm printhead width
-    const maxLogoH = 128;
+    const maxLogoW = 180; // ~half of 384-dot 58mm printhead
+    const maxLogoH = 140;
     const scale = Math.min(maxLogoW / trimmed.width, maxLogoH / trimmed.height);
     const dw = Math.max(24, Math.round(trimmed.width * scale));
     const dh = Math.max(24, Math.round(trimmed.height * scale));
-    const gap = 12;
+    const gap = 8;
     const textX = dw + gap;
     const maxTextW = Math.max(80, headerW - textX - 2);
 
     const headerCanvas = document.createElement('canvas');
     const hCtx = headerCanvas.getContext('2d');
-    const lineStep = 19;
-    const textBlockH = contactLines.length * lineStep;
-    const headerH = Math.max(dh, textBlockH) + 6;
-    headerCanvas.width = headerW;
-    headerCanvas.height = headerH;
 
     if (hCtx) {
-      hCtx.clearRect(0, 0, headerW, headerH);
+      // Match native 58mm ESC/POS Font-A monospace proportions & weight (no shrinking!)
+      const fontSpec = '400 16px "Courier New", ui-monospace, monospace';
+      const lineStep = 20;
+      hCtx.font = fontSpec;
 
-      // Fit contact text cleanly in right half without clipping
-      let fontSize = 14;
-      const fontStack = 'system-ui, -apple-system, Arial, sans-serif';
-      while (fontSize > 11) {
-        hCtx.font = `600 ${fontSize}px ${fontStack}`;
-        const widest = Math.max(...contactLines.map((l) => hCtx.measureText(l).width));
-        if (widest <= maxTextW) break;
-        fontSize -= 0.5;
+      const wrappedLines: string[] = [];
+      for (const raw of rawContactLines) {
+        if (hCtx.measureText(raw).width <= maxTextW) {
+          wrappedLines.push(raw);
+          continue;
+        }
+        const words = raw.split(/\s+/);
+        let cur = '';
+        for (const w of words) {
+          const candidate = cur ? `${cur} ${w}` : w;
+          if (hCtx.measureText(candidate).width <= maxTextW || !cur) {
+            cur = candidate;
+          } else {
+            wrappedLines.push(cur);
+            cur = w;
+          }
+        }
+        if (cur) wrappedLines.push(cur);
       }
 
+      const textBlockH = wrappedLines.length * lineStep;
+      const headerH = Math.max(dh, textBlockH) + 6;
+      headerCanvas.width = headerW;
+      headerCanvas.height = headerH;
+      hCtx.clearRect(0, 0, headerW, headerH);
+
+      hCtx.font = fontSpec;
       hCtx.fillStyle = '#000000';
       hCtx.textAlign = 'left';
       hCtx.textBaseline = 'top';
       const textStartY = Math.round((headerH - textBlockH) / 2);
-      contactLines.forEach((line, idx) => {
-        hCtx.font = `${idx === 0 ? 700 : 600} ${fontSize}px ${fontStack}`;
+      wrappedLines.forEach((line, idx) => {
         hCtx.fillText(line, textX, textStartY + idx * lineStep);
       });
 
       const textRgba = hCtx.getImageData(0, 0, headerW, headerH).data;
-      const logoBits = logoToMonoBits(headerLogoImg, dw, dh, { contrast: 198, mode: 'auto' });
+      const logoBits = logoToMonoBits(headerLogoImg, dw, dh, { contrast: 208, mode: 'auto' });
       const logoY = Math.round((headerH - dh) / 2);
 
       const bits = new Uint8Array(headerW * headerH);
@@ -720,10 +734,10 @@ export async function buildTicketEscPosBytes(
         for (let x = 0; x < headerW; x++) {
           const p = y * headerW + x;
           const idx = p * 4;
-          if (textRgba[idx + 3] > 72) {
+          if (textRgba[idx + 3] > 64) {
             const lum =
               0.299 * textRgba[idx] + 0.587 * textRgba[idx + 1] + 0.114 * textRgba[idx + 2];
-            bits[p] = lum < 192 ? 1 : 0;
+            bits[p] = lum < 200 ? 1 : 0;
           } else if (logoBits) {
             const ly = y - logoY;
             if (x >= 0 && x < dw && ly >= 0 && ly < dh) {
@@ -739,7 +753,7 @@ export async function buildTicketEscPosBytes(
     setAlign('center');
     setSize(0x00);
     setBold(false);
-    for (const line of contactLines) {
+    for (const line of rawContactLines) {
       pushLine(line);
     }
   }

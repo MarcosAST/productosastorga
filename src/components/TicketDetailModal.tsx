@@ -152,7 +152,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
       }
     });
     prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960, {
-      contrast: 198,
+      contrast: 208,
       mode: 'auto',
     }).then((dataUrl) => {
       if (active && dataUrl) {
@@ -239,7 +239,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const triggerPrintWithMode = async (mode: 'thermal' | 'standard') => {
     if (mode === 'thermal') {
       const ensuredThermal = await prepareCrispThermalLogoDataUrl(THERMAL_LOGO_PATH, 960, {
-        contrast: 198,
+        contrast: 208,
         mode: 'auto',
       });
       if (ensuredThermal && ensuredThermal !== resolvedThermalLogoSrc) {
@@ -709,7 +709,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '2.2mm',
+          gap: '2mm',
           marginBottom: 6,
         }}
       >
@@ -717,9 +717,9 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
           src={effectiveThermalLogo}
           alt={BUSINESS_BRANDING.name}
           style={{
-            width: '48%',
+            width: '49%',
             flexShrink: 0,
-            maxHeight: '22mm',
+            maxHeight: '24mm',
             display: 'block',
             objectFit: 'contain',
           }}
@@ -728,19 +728,14 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
           style={{
             flex: 1,
             minWidth: 0,
-            fontFamily: 'system-ui, -apple-system, Arial, sans-serif',
-            fontSize: '8.5px',
-            lineHeight: 1.32,
             textAlign: 'left',
-            color: '#000000',
+            wordBreak: 'break-word',
           }}
         >
-          <div style={{ fontWeight: 700 }}>{BUSINESS_BRANDING.name}</div>
-          <div style={{ fontWeight: 600 }}>{BUSINESS_BRANDING.location}</div>
-          <div style={{ fontWeight: 600, wordBreak: 'break-word' }}>
-            IG: {BUSINESS_BRANDING.instagram}
-          </div>
-          <div style={{ fontWeight: 600 }}>Tel: {BUSINESS_BRANDING.phone}</div>
+          <div>{BUSINESS_BRANDING.name}</div>
+          <div>{BUSINESS_BRANDING.location}</div>
+          <div>IG: {BUSINESS_BRANDING.instagram}</div>
+          <div>Tel: {BUSINESS_BRANDING.phone}</div>
         </div>
       </div>
 

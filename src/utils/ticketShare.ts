@@ -404,9 +404,9 @@ export async function prepareCrispThermalLogoDataUrl(
   targetWidth = 960,
   options?: ThermalLogoEnhanceOptions
 ): Promise<string> {
-  const contrast = Math.max(105, Math.min(220, Math.round(options?.contrast ?? 198)));
+  const contrast = Math.max(105, Math.min(225, Math.round(options?.contrast ?? 208)));
   const mode = options?.mode ?? 'auto';
-  const cacheKey = `${src}::${targetWidth}::${mode}::${contrast}::v3`;
+  const cacheKey = `${src}::${targetWidth}::${mode}::${contrast}::v4`;
   const cached = thermalLogoDataUrlCache.get(cacheKey);
   if (cached) return cached;
 
@@ -456,11 +456,10 @@ export async function prepareCrispThermalLogoDataUrl(
     const useSharp = mode === 'sharp' || (mode === 'auto' && isLineArt);
 
     if (useSharp) {
-      // Smooth anti-aliased high-contrast curve centered on `contrast`
-      // Preserves thin delicate grid lines while keeping lettering & outlines jet-black on pure white
-      const sharp = applyUnsharpMask(gray, outW, outH, 0.3);
-      const low = Math.max(0, contrast - 30);
-      const high = Math.min(255, contrast + 18);
+      // High-contrast crisp curve snaps JPEG line-art & thin peanut grid solidly black on pure white
+      const sharp = applyUnsharpMask(gray, outW, outH, 0.45);
+      const low = Math.max(0, contrast - 36);
+      const high = Math.min(255, contrast + 14);
       const span = Math.max(1, high - low);
       for (let i = 0; i < total; i++) {
         const lum = sharp[i];
@@ -975,7 +974,7 @@ export async function renderThermal58mmPngBlob(
   let logoImg: HTMLImageElement | null = null;
   if (logoUrl) {
     const resolvedSrc = await prepareCrispThermalLogoDataUrl(logoUrl, 960, {
-      contrast: 198,
+      contrast: 208,
       mode: 'auto',
     });
     logoImg =
@@ -1002,18 +1001,24 @@ export async function renderThermal58mmPngBlob(
   let logoDw = 0;
   let logoDh = 0;
   if (logoTrimmed) {
-    const scale = Math.min(182 / logoTrimmed.width, 124 / logoTrimmed.height);
+    const scale = Math.min(176 / logoTrimmed.width, 132 / logoTrimmed.height);
     logoDw = Math.max(24, Math.round(logoTrimmed.width * scale));
     logoDh = Math.max(24, Math.round(logoTrimmed.height * scale));
   }
-  const contactLines = [
+  const contactRawLines = [
     BUSINESS_BRANDING.name,
     BUSINESS_BRANDING.location,
     `IG: ${BUSINESS_BRANDING.instagram}`,
     `Tel: ${BUSINESS_BRANDING.phone}`,
   ];
-  const headerLineStep = 17;
-  const headerTextH = contactLines.length * headerLineStep;
+  const headerLineStep = 19;
+  const headerGap = 10;
+  const contactMaxW = logoTrimmed ? Math.max(80, width - padX * 2 - logoDw - headerGap) : contentW;
+  mCtx.font = '600 13px monospace';
+  const contactWrappedLines = logoTrimmed
+    ? contactRawLines.flatMap((l) => wrapTextLines(mCtx, l, contactMaxW))
+    : contactRawLines;
+  const headerTextH = contactWrappedLines.length * headerLineStep;
   const headerH = logoTrimmed ? Math.max(logoDh, headerTextH) + 8 : headerTextH + 8;
   const metaRowsCount = showClientOnTicket ? 4 : 3;
   const metaH = metaRowsCount * 20 + 18;
@@ -1059,33 +1064,24 @@ export async function renderThermal58mmPngBlob(
     const logoY = y + Math.round((blockH - logoDh) / 2);
     drawCrispImage(ctx, logoTrimmed, logoX, logoY, logoDw, logoDh, dpr);
 
-    const textX = logoX + logoDw + 12;
-    const maxTextW = Math.max(80, width - padX - textX);
-    let fontSize = 13;
-    const fontStack = 'system-ui, -apple-system, Arial, sans-serif';
-    while (fontSize > 10.5) {
-      ctx.font = `600 ${fontSize}px ${fontStack}`;
-      const widest = Math.max(...contactLines.map((l) => ctx.measureText(l).width));
-      if (widest <= maxTextW) break;
-      fontSize -= 0.5;
-    }
-
+    // Exact same monospace font & size as metadata / body text
+    const textX = logoX + logoDw + headerGap;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
+    ctx.font = '600 13px monospace';
     const textStartY = y + Math.round((blockH - headerTextH) / 2);
-    contactLines.forEach((line, idx) => {
-      ctx.font = `${idx === 0 ? 700 : 600} ${fontSize}px ${fontStack}`;
+    contactWrappedLines.forEach((line, idx) => {
       ctx.fillText(line, textX, textStartY + idx * headerLineStep);
     });
     ctx.textBaseline = 'alphabetic';
   } else {
     ctx.textAlign = 'center';
-    ctx.font = '600 12px monospace';
-    contactLines.forEach((line, idx) => {
+    ctx.font = '600 13px monospace';
+    contactWrappedLines.forEach((line, idx) => {
       ctx.fillText(line, width / 2, y + 12 + idx * headerLineStep);
     });
   }
-  y += headerH + 6;
+  y += headerH + 4;
 
   drawDashed(y);
   y += 16;
